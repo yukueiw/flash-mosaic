@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { baseName, deliverFiles } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
 import type { Coverage } from './mosaic'
-import { analyze, exportVideo, MAX_SECONDS, readInfo, VideoError, type VideoInfo } from './pipeline'
-import { estimateMB, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
+import { canWriteToDisk } from './diskOutput'
+import { analyze, exportVideo, readInfo, VideoError, type VideoInfo } from './pipeline'
+import { estimateMB, maxSecondsAny, maxSecondsFor, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { formatTime } from '../lib/time'
 import { ReviewPanel } from './ReviewPanel'
 import type { Track } from './tracker'
@@ -29,6 +30,13 @@ export function VideoTool() {
   const abortRef = useRef<AbortController | null>(null)
   const [showDone, toast] = useDoneToast()
 
+  // Long videos need the export to stream to private storage; check once.
+  const [disk, setDisk] = useState(false)
+  useEffect(() => {
+    void canWriteToDisk().then(setDisk)
+  }, [])
+  const maxSeconds = maxSecondsAny(disk)
+
   useEffect(() => () => abortRef.current?.abort(), [])
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url])
 
@@ -47,8 +55,8 @@ export function VideoTool() {
     abortRef.current = abort
     try {
       const info = await readInfo(file)
-      if (info.duration > MAX_SECONDS) {
-        throw new VideoError(`影片長度 ${formatTime(info.duration)}，目前最長只能處理 ${formatTime(MAX_SECONDS)}`)
+      if (info.duration > maxSeconds) {
+        throw new VideoError(`影片長度 ${formatTime(info.duration)}，目前最長只能處理 ${formatTime(maxSeconds)}`)
       }
       setStage({ name: 'analyzing', progress: 0 })
       const found = await analyze(file, (p) => setStage({ name: 'analyzing', progress: p }), abort.signal)
@@ -75,7 +83,7 @@ export function VideoTool() {
         tracks.filter((t) => !kept.has(t.id)),
         coverage,
         // The high preset has a shorter limit; longer videos use standard.
-        source.info.duration > QUALITY[quality].maxSeconds ? 'standard' : quality,
+        source.info.duration > maxSecondsFor(quality, disk) ? 'standard' : quality,
         (p) => setStage({ name: 'exporting', progress: p }),
         abort.signal,
       )
@@ -121,7 +129,7 @@ export function VideoTool() {
     </div>
   )
 
-  const tooLongFor = (q: OutputQuality) => !!source && source.info.duration > QUALITY[q].maxSeconds
+  const tooLongFor = (q: OutputQuality) => !!source && source.info.duration > maxSecondsFor(q, disk)
 
   const sizeFor = (q: OutputQuality) => {
     if (!source) return ''
@@ -150,7 +158,7 @@ export function VideoTool() {
       </div>
       <p className="muted small">
         {QUALITY[quality].detail}・{sizeFor(quality)}
-        {tooLongFor('high') && `。高畫質目前最長 ${formatTime(QUALITY.high.maxSeconds)}`}
+        {tooLongFor('high') && `。高畫質目前最長 ${formatTime(maxSecondsFor('high', disk))}`}
       </p>
       {source?.info.hdr && (
         <p className="muted small">這支影片是 HDR。輸出會轉成一般色彩（SDR），亮部和顏色可能看起來比原片平一點。</p>
@@ -210,7 +218,9 @@ export function VideoTool() {
           <label className="drop">
             <span className="big">選一支影片</span>
             <span className="muted">找出影片裡的臉，選好要打碼誰，再輸出</span>
-            <span className="muted small">最長 {formatTime(MAX_SECONDS)}，輸出最高 1080p</span>
+            <span className="muted small">
+              標準畫質最長 {formatTime(maxSecondsFor('standard', disk))}，高畫質（4K）最長 {formatTime(maxSecondsFor('high', disk))}
+            </span>
             <input
               type="file"
               accept="video/*"
