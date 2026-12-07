@@ -1,6 +1,6 @@
 import type { FaceBox } from '../engine/renderer'
 import type { DetectedFace } from '../face/detector'
-import { headFromPerson, personHasFace } from '../face/people'
+import { headFromPerson } from '../face/people'
 import type { Outline } from '../face/segment'
 import { pixelate } from '../video/mosaic'
 
@@ -30,18 +30,29 @@ export interface MaskTarget {
   color: string
 }
 
+const center = (b: FaceBox) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
+const contains = (b: FaceBox, p: { x: number; y: number }) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height
+
 /**
- * Everyone in the photo: each person the people model found (with their face
- * if one sits in their head area), plus faces with no person around them
+ * Everyone in the photo: each person the people model found (with the face
+ * nearest their head), plus faces with no person box around them at all
  * (close-ups, where the body is out of frame).
  */
 export function buildTargets(people: FaceBox[], faces: DetectedFace[], width: number, height: number): MaskTarget[] {
+  const used = new Set<DetectedFace>()
   const fromPeople = people.map((p) => {
-    const face = faces.find((f) => personHasFace(p, [f]))
+    // The free face whose center is in this person's top half, closest to the head.
+    const head = { x: p.x + p.width / 2, y: p.y + p.height * 0.1 }
+    const face = faces
+      .filter((f) => !used.has(f) && contains({ ...p, height: p.height * 0.5 }, center(f)))
+      .sort((a, b) => Math.hypot(center(a).x - head.x, center(a).y - head.y) - Math.hypot(center(b).x - head.x, center(b).y - head.y))[0]
+    if (face) used.add(face)
     return { body: p, face: face ?? headFromPerson(p, width, height) }
   })
+  // Only faces inside no person box at all; a face inside someone's box is
+  // that crowd, not a separate person.
   const lonelyFaces = faces
-    .filter((f) => !people.some((p) => personHasFace(p, [f])))
+    .filter((f) => !used.has(f) && !people.some((p) => contains(p, center(f))))
     .map((f) => ({
       // Head and shoulders around the face.
       body: { x: f.x - f.width * 0.8, y: f.y - f.height * 0.3, width: f.width * 2.6, height: f.height * 3 },
@@ -52,10 +63,22 @@ export function buildTargets(people: FaceBox[], faces: DetectedFace[], width: nu
     .map((t, i) => ({ ...t, id: i + 1, color: PASTELS[i % PASTELS.length] }))
 }
 
-/** The person to keep by default: the biggest one, who is usually the subject. */
+/**
+ * The person to keep by default: big and near the middle, as subjects usually
+ * are. Judged by the face when there is one, since a body box can be cut off.
+ */
 export function mainSubject(targets: MaskTarget[]): number | null {
   let best: MaskTarget | null = null
-  for (const t of targets) if (!best || t.body.width * t.body.height > best.body.width * best.body.height) best = t
+  let bestScore = -Infinity
+  for (const t of targets) {
+    const c = center(t.body)
+    const offCenter = Math.hypot(c.x - 0.5, (c.y - 0.5) * 0.5)
+    const score = Math.sqrt(t.face.width * t.face.height) * (1 - offCenter)
+    if (score > bestScore) {
+      best = t
+      bestScore = score
+    }
+  }
   return best?.id ?? null
 }
 
@@ -67,9 +90,13 @@ export function targetAt(targets: MaskTarget[], x: number, y: number): MaskTarge
 }
 
 const tint = document.createElement('canvas')
+const layer = document.createElement('canvas')
 
-/** Fills one person's outline with a flat color, grown by a couple of pixels so edges are covered. */
-export function drawSilhouette(ctx: CanvasRenderingContext2D, outline: Outline, color: string) {
+/**
+ * Fills one person's outline with a flat color (or, with 'destination-out',
+ * cuts it away), grown by a couple of pixels so edges are covered.
+ */
+export function drawSilhouette(ctx: CanvasRenderingContext2D, outline: Outline, color: string, op: GlobalCompositeOperation = 'source-over') {
   const W = ctx.canvas.width
   const H = ctx.canvas.height
   const rx = Math.round(outline.rect.x * W)
@@ -85,7 +112,9 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, outline: Outline, 
   t.globalCompositeOperation = 'source-in'
   t.fillStyle = color
   t.fillRect(0, 0, rw, rh)
+  ctx.globalCompositeOperation = op
   ctx.drawImage(tint, rx, ry)
+  ctx.globalCompositeOperation = 'source-over'
 }
 
 /** Applies a mask style to everyone not kept, on a canvas already holding the photo. */
@@ -99,9 +128,20 @@ export function applyMask(
   const hidden = targets.filter((t) => !kept.has(t.id))
   if (style === 'pixel') pixelate(ctx, hidden.map((t) => t.face), 'face')
   if (style === 'silhouette') {
-    for (const t of hidden) {
+    // Paint on a separate layer: people further back first, so nearer ones sit
+    // on top, then cut the kept people out so no color ever lands on them.
+    layer.width = ctx.canvas.width
+    layer.height = ctx.canvas.height
+    const l = layer.getContext('2d')!
+    const byArea = (a: MaskTarget, b: MaskTarget) => a.body.width * a.body.height - b.body.width * b.body.height
+    for (const t of [...hidden].sort(byArea)) {
       const o = outlines.get(t.id)
-      if (o) drawSilhouette(ctx, o, t.color)
+      if (o) drawSilhouette(l, o, t.color)
     }
+    for (const t of targets.filter((t) => kept.has(t.id))) {
+      const o = outlines.get(t.id)
+      if (o) drawSilhouette(l, o, '#000', 'destination-out')
+    }
+    ctx.drawImage(layer, 0, 0)
   }
 }

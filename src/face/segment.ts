@@ -1,29 +1,31 @@
-import { ImageSegmenter } from '@mediapipe/tasks-vision'
+import { InteractiveSegmenter, type BrushMode } from '@mediapipe/tasks-vision'
+
+// BrushMode is declared as an enum in the types but not exported at runtime.
+const POSITIVE = 1 as BrushMode
+const NEGATIVE = 2 as BrushMode
 import type { FaceBox } from '../engine/renderer'
 import { getFileset } from './detector'
 
-// DeepLab v3 (Google MediaPipe, Apache-2.0): labels every pixel with one of 21
-// everyday classes, "person" among them. Run on a crop around one person, it
-// gives that person's outline.
-const MODEL_PATH = '/models/deeplab_v3.tflite'
-// The model's input is small, so a crop bigger than this only costs time.
-const CROP_EDGE = 512
+// MagicTouch v2 (Google MediaPipe, Apache-2.0): given strokes saying "this"
+// and "not this", it cuts out one object. We stroke down the middle of the
+// person we want and down the middle of everyone else nearby, so people who
+// touch or overlap come out as separate outlines.
+const MODEL_PATH = '/models/interactive_segmentation.task'
+// The model looks at a small picture; a crop bigger than this only costs time.
+const CROP_EDGE = 768
 // Room around the person box, so arms and hair at the edge are not cut off.
-const PAD = 0.12
+const PAD = 0.15
+// Points down a person's middle, as fractions of their box height: head, chest, belly, hips.
+const SPINE = [0.07, 0.25, 0.42, 0.58]
 
-let segmenterPromise: Promise<{ seg: ImageSegmenter; person: number } | null> | null = null
+let segmenterPromise: Promise<InteractiveSegmenter | null> | null = null
 
 function getSegmenter() {
   segmenterPromise ??= (async () => {
     try {
-      const seg = await ImageSegmenter.createFromOptions(await getFileset(), {
+      return await InteractiveSegmenter.createFromOptions(await getFileset(), {
         baseOptions: { modelAssetPath: MODEL_PATH },
-        runningMode: 'IMAGE',
-        outputCategoryMask: true,
-        outputConfidenceMasks: false,
       })
-      const person = seg.getLabels().findIndex((l) => l.toLowerCase() === 'person')
-      return { seg, person: person >= 0 ? person : 15 }
     } catch (err) {
       console.warn('Person outlines unavailable:', err)
       return null
@@ -41,15 +43,19 @@ export interface Outline {
 
 const crop = document.createElement('canvas')
 
+const spine = (b: FaceBox) => SPINE.map((f) => ({ x: b.x + b.width / 2, y: b.y + b.height * f }))
+
 /**
- * The outline of the person in `box`. Falls back to a simple head-and-body
- * shape when the outline model is missing or finds nobody in the crop.
+ * The outline of the person in `box`, kept apart from `others` (everyone else
+ * in the photo). Falls back to a simple head-and-body shape when the model is
+ * missing or finds too little.
  */
 export async function outlinePerson(
   image: CanvasImageSource & TexImageSource,
   width: number,
   height: number,
   box: FaceBox,
+  others: FaceBox[] = [],
 ): Promise<Outline> {
   const x = Math.max(0, box.x - box.width * PAD)
   const y = Math.max(0, box.y - box.height * PAD)
@@ -67,33 +73,47 @@ export async function outlinePerson(
     crop.width = cw
     crop.height = ch
     crop.getContext('2d')!.drawImage(image, x * width, y * height, sw, sh, 0, 0, cw, ch)
-    const result = model.seg.segment(crop)
-    const cat = result.categoryMask
-    if (cat) {
-      const labels = cat.getAsUint8Array()
-      const mask = document.createElement('canvas')
-      mask.width = cat.width
-      mask.height = cat.height
-      const ctx = mask.getContext('2d')!
-      const img = ctx.createImageData(cat.width, cat.height)
-      let count = 0
-      for (let i = 0; i < labels.length; i++) {
-        if (labels[i] !== model.person) continue
-        img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
-        count++
-      }
-      cat.close()
+    // Image coords -> crop coords; points outside the crop are dropped.
+    const toCrop = (p: { x: number; y: number }) => ({ x: (p.x - rect.x) / rect.width, y: (p.y - rect.y) / rect.height })
+    const inside = (p: { x: number; y: number }) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
+    const strokes = [
+      { brushMode: POSITIVE, point: spine(box).map(toCrop), isCompleted: true },
+      ...others
+        .map((o) => spine(o).map(toCrop).filter(inside))
+        .filter((pts) => pts.length > 0)
+        .map((point) => ({ brushMode: NEGATIVE, point, isCompleted: true })),
+    ]
+    try {
+      model.setImage(crop)
+      const result = model.segment(strokes)
+      const mask = toAlpha(result.hasUint8Array() ? result.getAsUint8Array() : result.getAsFloat32Array(), result.width, result.height)
       result.close()
-      // Too little found (a sliver, or the wrong thing): use the plain shape.
-      if (count > labels.length * 0.04) {
-        ctx.putImageData(img, 0, 0)
-        return { rect, mask }
-      }
-    } else {
-      result.close()
+      if (mask) return { rect, mask }
+    } catch (err) {
+      console.warn('Outline failed, using a plain shape:', err)
     }
   }
   return { rect, mask: plainShape(cw, ch, box, rect) }
+}
+
+/** Mask values (0..1 floats or 0..255 bytes) to a white-on-transparent canvas; null if almost empty. */
+function toAlpha(values: Float32Array | Uint8Array, w: number, h: number): HTMLCanvasElement | null {
+  const bytes = values instanceof Uint8Array
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const ctx = c.getContext('2d')!
+  const img = ctx.createImageData(w, h)
+  let count = 0
+  for (let i = 0; i < values.length; i++) {
+    const v = bytes ? values[i] / 255 : values[i]
+    if (v < 0.5) continue
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
+    count++
+  }
+  if (count < values.length * 0.03) return null
+  ctx.putImageData(img, 0, 0)
+  return c
 }
 
 /** A rounded head on rounded shoulders, filling the person box. */

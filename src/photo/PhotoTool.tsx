@@ -94,7 +94,10 @@ export function PhotoTool() {
     let cancelled = false
     void (async () => {
       const next = new Map(outlines)
-      for (const t of missing) next.set(t.id, await outlinePerson(source, source.width, source.height, t.body))
+      for (const t of missing) {
+        const others = targets.filter((o) => o.id !== t.id).map((o) => o.body)
+        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, others))
+      }
       if (!cancelled) setOutlines(next)
     })()
     return () => {

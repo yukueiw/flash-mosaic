@@ -19,9 +19,9 @@ const MODELS = [
     url: 'https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Full-Range/resolve/main/blaze_face_full_range.tflite',
   },
   {
-    // Outlines of people (and 20 other everyday things), for the silhouette style.
-    file: 'deeplab_v3.tflite',
-    url: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/deeplab_v3/float32/1/deeplab_v3.tflite',
+    // Cuts out one person, kept apart from the people around them, for the silhouette style.
+    file: 'interactive_segmentation.task',
+    url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task',
   },
   {
     // Whole people, for side views, backs and people too far for a face model.
@@ -44,8 +44,11 @@ for (const { file, url } of MODELS) {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const bytes = Buffer.from(await res.arrayBuffer())
-    // A tflite file is a FlatBuffer with "TFL3" at offset 4; anything else is an error page.
-    if (bytes.subarray(4, 8).toString('latin1') !== 'TFL3') throw new Error('not a tflite file')
+    // A .tflite is a FlatBuffer with "TFL3" at offset 4; a .task is a zip ("PK").
+    // Anything else is an error page.
+    const tflite = bytes.subarray(4, 8).toString('latin1') === 'TFL3'
+    const zip = bytes.subarray(0, 2).toString('latin1') === 'PK'
+    if (!tflite && !zip) throw new Error('not a model file')
     writeFileSync(path, bytes)
     console.log(`[assets] ${file} downloaded`)
   } catch (err) {
