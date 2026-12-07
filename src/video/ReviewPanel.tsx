@@ -4,6 +4,7 @@ import { FaceEditor } from '../face/FaceEditor'
 import type { Face } from '../face/faces'
 import { formatTime } from '../lib/time'
 import { eyeBand, pixelate, type Coverage } from './mosaic'
+import { findFaceNear } from './snap'
 import { newTrackId, regionAt, setKeyframe, trackSpan, type Region, type Track } from './tracker'
 
 interface Props {
@@ -37,6 +38,12 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
   const [duration, setDuration] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [snap, setSnap] = useState<'idle' | 'searching' | 'found' | 'none'>('idle')
+  // Latest tracks for async work that finishes after a re-render.
+  const tracksRef = useRef(tracks)
+  useEffect(() => {
+    tracksRef.current = tracks
+  }, [tracks])
 
   const scale = Math.min(1, PREVIEW_EDGE / Math.max(width, height))
   const cw = Math.round(width * scale)
@@ -147,6 +154,24 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     }
     onTracksChange([...tracks, track])
     setEditingId(track.id)
+    setSnap('idle')
+  }
+
+  // After the user places a box, zoom into that spot and look for the face
+  // again; if found, line the box up with it and use the real eye positions.
+  const snapToFace = async (drawn: Face) => {
+    const video = videoRef.current
+    const id = editingId
+    if (!video || id === null) return
+    const t = video.currentTime
+    setSnap('searching')
+    const found = await findFaceNear(video, drawn)
+    if (!found) return setSnap('none')
+    const face = { x: found.x, y: found.y, width: found.width, height: found.height }
+    onTracksChange(
+      tracksRef.current.map((tr) => (tr.id === id ? setKeyframe(tr, t, { face, eyes: eyeBand(found, width, height) }) : tr)),
+    )
+    setSnap('found')
   }
 
   const removeTrack = (id: number) => {
@@ -186,7 +211,9 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
         />
         <div className="canvas-wrap">
           <canvas ref={canvasRef} width={cw} height={ch} className="photo preview-canvas" onPointerUp={editing ? undefined : tapPreview} />
-          {editing && <FaceEditor faces={editorFaces} aspect={width / height} onChange={onEditorChange} />}
+          {editing && (
+            <FaceEditor faces={editorFaces} aspect={width / height} onChange={onEditorChange} onCommit={snapToFace} />
+          )}
         </div>
       </div>
 
@@ -205,11 +232,18 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
           <p className="small">
             拖曳方框蓋住漏掉的臉。讓影片走到別的時間點再移動方框，馬賽克會在兩個位置之間跟著移動。
           </p>
+          {snap !== 'idle' && (
+            <p className={snap === 'found' ? 'small ok' : 'muted small'}>
+              {snap === 'searching' && '正在方框附近找臉…'}
+              {snap === 'found' && '找到臉了，方框已對準，眼睛位置也會跟著對準'}
+              {snap === 'none' && '附近沒找到臉，會照你畫的範圍遮（眼睛位置用估計的）'}
+            </p>
+          )}
           <p className="muted small">
             已設定 {editing.points.length} 個位置，從 {formatTime(trackSpan(editing)[0])} 到 {formatTime(trackSpan(editing)[1])}
           </p>
           <div className="batch-actions">
-            <button className="save" onClick={() => setEditingId(null)}>
+            <button className="save" onClick={() => (setEditingId(null), setSnap('idle'))}>
               完成
             </button>
             <button className="mark" onClick={() => removeTrack(editing.id)}>
