@@ -1,4 +1,4 @@
-export const MAX_FACES = 8
+export const MAX_FACES = 16
 
 export const VERTEX = /* glsl */ `
 attribute vec2 aPos;

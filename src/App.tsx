@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlashRenderer } from './engine/renderer'
 import { detectFaces } from './face/detector'
+import { FaceEditor } from './face/FaceEditor'
+import { newFaceId, type Face } from './face/faces'
 import { FILTERS, resolveParams } from './filters'
 import './App.css'
 
 // Phones run out of memory on very large textures; 4096 keeps a 12 MP photo whole.
 const MAX_EDGE = 4096
 
-type FaceStatus = 'idle' | 'detecting' | 'none' | 'off' | number
+type Detection = 'idle' | 'detecting' | 'done' | 'off'
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -18,7 +20,10 @@ export default function App() {
   const [filterId, setFilterId] = useState(FILTERS[0].id)
   const [strength, setStrength] = useState(FILTERS[0].defaultStrength)
   const [comparing, setComparing] = useState(false)
-  const [faces, setFaces] = useState<FaceStatus>('idle')
+  const [faces, setFaces] = useState<Face[]>([])
+  const [detection, setDetection] = useState<Detection>('idle')
+  const [editing, setEditing] = useState(false)
+  const [aspect, setAspect] = useState(1)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -38,6 +43,7 @@ export default function App() {
 
   useEffect(() => {
     if (!hasImage || !rendererRef.current) return
+    rendererRef.current.setFaces(faces)
     rendererRef.current.render(resolveParams(filter), comparing ? 0 : strength / 100)
   }, [hasImage, filter, strength, comparing, faces])
 
@@ -60,17 +66,19 @@ export default function App() {
       }
       fileNameRef.current = file.name.replace(/\.[^.]+$/, '') || 'photo'
       renderer.setImage(bitmap, bitmap.width, bitmap.height)
-      renderer.setFaces([])
+      setAspect(bitmap.width / bitmap.height)
+      setFaces([])
+      setEditing(false)
       setHasImage(true)
-      setFaces('detecting')
+      setDetection('detecting')
 
       const found = await detectFaces(bitmap, bitmap.width, bitmap.height)
       bitmap.close()
       if (found === null) {
-        setFaces('off')
+        setDetection('off')
       } else {
-        renderer.setFaces(found)
-        setFaces(found.length || 'none')
+        setFaces(found.map((f) => ({ ...f, id: newFaceId(), source: 'auto' })))
+        setDetection('done')
       }
     } catch (e) {
       console.error(e)
@@ -122,15 +130,18 @@ export default function App() {
       </header>
 
       <section className="stage">
-        <canvas
-          ref={canvasRef}
-          className={hasImage ? 'photo' : 'photo hidden'}
-          onPointerDown={() => setComparing(true)}
-          onPointerUp={() => setComparing(false)}
-          onPointerLeave={() => setComparing(false)}
-          onPointerCancel={() => setComparing(false)}
-          onContextMenu={(e) => e.preventDefault()}
-        />
+        <div className={hasImage ? 'canvas-wrap' : 'canvas-wrap hidden'}>
+          <canvas
+            ref={canvasRef}
+            className="photo"
+            onPointerDown={() => !editing && setComparing(true)}
+            onPointerUp={() => setComparing(false)}
+            onPointerLeave={() => setComparing(false)}
+            onPointerCancel={() => setComparing(false)}
+            onContextMenu={(e) => e.preventDefault()}
+          />
+          {editing && <FaceEditor faces={faces} aspect={aspect} onChange={setFaces} />}
+        </div>
         {!hasImage && (
           <label
             className="drop"
@@ -153,13 +164,31 @@ export default function App() {
 
       {hasImage && (
         <>
-          <p className="status">
-            {faces === 'detecting' && '正在找臉…'}
-            {faces === 'none' && '沒找到臉，改成整張照片補光'}
-            {faces === 'off' && '人臉偵測無法使用，改成整張照片補光'}
-            {typeof faces === 'number' && `找到 ${faces} 張臉`}
-            <span className="muted"> · 按住照片看原圖</span>
-          </p>
+          <div className="status-row">
+            <p className="status">
+              {editing ? (
+                <span>點照片加臉 · 拖曳移動 · 拉右下角圓點調大小</span>
+              ) : (
+                <>
+                  {detection === 'detecting' && '正在找臉…'}
+                  {detection === 'off' && faces.length === 0 && '人臉偵測無法使用，改成整張照片補光'}
+                  {detection !== 'detecting' && detection !== 'off' && faces.length === 0 && '沒找到臉，改成整張照片補光'}
+                  {detection !== 'detecting' && faces.length > 0 && `${faces.length} 張臉`}
+                  <span className="muted"> · 按住照片看原圖</span>
+                </>
+              )}
+            </p>
+            <button
+              className={editing ? 'mark on' : 'mark'}
+              disabled={detection === 'detecting'}
+              onClick={() => setEditing(!editing)}
+            >
+              {editing ? '完成' : '標記臉部'}
+            </button>
+          </div>
+          {!editing && detection === 'done' && faces.length === 0 && (
+            <p className="hint small">戴帽子、臉被擋住或離太遠時常常找不到，可以按「標記臉部」自己點。</p>
+          )}
 
           <div className="filters" role="radiogroup" aria-label="濾鏡">
             {FILTERS.map((f) => (
