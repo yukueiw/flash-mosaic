@@ -81,6 +81,13 @@ export class FlashRenderer {
     )
   }
 
+  /** Frees the GPU context; browsers only allow a handful at once. */
+  dispose() {
+    this.gl.deleteTexture(this.texture)
+    this.gl.deleteProgram(this.program)
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext()
+  }
+
   private loc(name: string) {
     if (!this.uniforms.has(name)) {
       this.uniforms.set(name, this.gl.getUniformLocation(this.program, name))
