@@ -10,8 +10,8 @@ import {
   VideoSampleSink,
 } from 'mediabunny'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
-import { pixelate } from './mosaic'
-import { boxAt, buildTracks, type FrameFaces, type Track } from './tracker'
+import { eyeBand, pixelate, type Coverage } from './mosaic'
+import { buildTracks, regionAt, type FrameFaces, type Track } from './tracker'
 
 export const MAX_SECONDS = 180
 // Output is capped at 1080p so phones can keep up.
@@ -75,7 +75,10 @@ export async function analyze(
         sample.draw(ctx, 0, 0, canvas.width, canvas.height)
         const faces = await detectFaces(canvas, canvas.width, canvas.height, VIDEO_GRIDS)
         if (faces === null) throw new VideoError('人臉偵測無法使用，請重新整理後再試')
-        frames.push({ time: sample.timestamp, faces })
+        frames.push({
+          time: sample.timestamp,
+          faces: faces.map((f) => ({ face: f, eyes: eyeBand(f, canvas.width, canvas.height) })),
+        })
         onProgress(Math.min(1, sample.timestamp / duration))
       } finally {
         sample.close()
@@ -91,6 +94,7 @@ export async function analyze(
 export async function exportVideo(
   file: File,
   tracks: Track[],
+  coverage: Coverage,
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
 ): Promise<Blob> {
@@ -116,8 +120,8 @@ export async function exportVideo(
       processedHeight: canvas.height,
       process: (sample) => {
         sample.draw(ctx, 0, 0, canvas.width, canvas.height)
-        const boxes = tracks.map((t) => boxAt(t, sample.timestamp)).filter((b) => b !== null)
-        pixelate(ctx, boxes)
+        const regions = tracks.map((t) => regionAt(t, sample.timestamp)).filter((r) => r !== null)
+        pixelate(ctx, regions.map((r) => (coverage === 'eyes' ? r.eyes : r.face)), coverage)
         return canvas
       },
     },

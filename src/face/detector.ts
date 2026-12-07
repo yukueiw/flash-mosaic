@@ -33,7 +33,17 @@ function getDetector(): Promise<FaceDetector | null> {
   return detectorPromise
 }
 
-interface Scored extends FaceBox {
+export interface Point {
+  x: number
+  y: number
+}
+
+/** A face box plus, when the model reports them, both eye centers (0..1 coords). */
+export interface DetectedFace extends FaceBox {
+  eyes?: [Point, Point]
+}
+
+interface Scored extends DetectedFace {
   score: number
 }
 
@@ -46,12 +56,12 @@ function overlapRatio(a: FaceBox, b: FaceBox): number {
 }
 
 /** The same face found in several tiles: keep the most confident one. */
-function mergeDuplicates(found: Scored[]): FaceBox[] {
+function mergeDuplicates(found: Scored[]): DetectedFace[] {
   const kept: Scored[] = []
   for (const f of [...found].sort((a, b) => b.score - a.score)) {
     if (kept.every((k) => overlapRatio(k, f) < 0.5)) kept.push(f)
   }
-  return kept.map(({ x, y, width, height }) => ({ x, y, width, height }))
+  return kept.map(({ score: _score, ...face }) => face)
 }
 
 /** Returns face boxes in 0..1 coordinates, or null if detection is unavailable. */
@@ -60,7 +70,7 @@ export async function detectFaces(
   width: number,
   height: number,
   grids: number[] = PHOTO_GRIDS,
-): Promise<FaceBox[] | null> {
+): Promise<DetectedFace[] | null> {
   const detector = await getDetector()
   if (!detector) return null
 
@@ -69,7 +79,14 @@ export async function detectFaces(
     for (const d of detector.detect(source).detections) {
       const b = d.boundingBox
       if (!b) continue
+      // BlazeFace keypoints: 0 and 1 are the eyes, normalized to the source given.
+      const k = d.keypoints
+      const toImage = (p: { x: number; y: number }): Point => ({
+        x: (sx + p.x * sw) / width,
+        y: (sy + p.y * sh) / height,
+      })
       found.push({
+        eyes: k.length >= 2 ? [toImage(k[0]), toImage(k[1])] : undefined,
         x: (sx + (b.originX * sw) / cw) / width,
         y: (sy + (b.originY * sh) / ch) / height,
         width: (b.width * sw) / cw / width,

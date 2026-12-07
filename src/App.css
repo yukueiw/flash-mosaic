@@ -346,3 +346,18 @@ footer {
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
+
+.coverage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  font-size: 14px;
+}
+
+.save.secondary {
+  background: var(--panel);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  margin-bottom: 10px;
+}

@@ -1,22 +1,28 @@
 import type { FaceBox } from '../engine/renderer'
 
+/** Where one face is: the whole face and the band across the eyes (0..1 coords). */
+export interface Region {
+  face: FaceBox
+  eyes: FaceBox
+}
+
 /** Faces found in one analysed frame. */
 export interface FrameFaces {
   time: number
-  faces: FaceBox[]
+  faces: Region[]
 }
 
 /** One person's face over time: the same face linked across frames. */
 export interface Track {
   id: number
-  points: { time: number; box: FaceBox }[]
+  points: { time: number; region: Region }[]
 }
 
 // A face not seen for this long starts a new track if it shows up again.
 const MAX_GAP = 1.0
 // Keep the mosaic up a little before and after a face is seen, so a frame the
-// detector missed does not flash an uncovered face.
-export const HOLD = 0.5
+// detector missed does not flash an uncovered face. About one analysis step.
+export const HOLD = 0.1
 
 const center = (b: FaceBox) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
 
@@ -49,9 +55,9 @@ export function buildTracks(frames: FrameFaces[]): Track[] {
     const open = tracks.filter((t) => frame.time - t.points[t.points.length - 1].time <= MAX_GAP)
     const pairs: { track: Track; face: number; score: number }[] = []
     for (const track of open) {
-      const last = track.points[track.points.length - 1].box
-      frame.faces.forEach((face, i) => {
-        const score = matchScore(last, face)
+      const last = track.points[track.points.length - 1].region.face
+      frame.faces.forEach((r, i) => {
+        const score = matchScore(last, r.face)
         if (score > 0) pairs.push({ track, face: i, score })
       })
     }
@@ -61,25 +67,32 @@ export function buildTracks(frames: FrameFaces[]): Track[] {
     const usedFaces = new Set<number>()
     for (const p of pairs) {
       if (usedTracks.has(p.track) || usedFaces.has(p.face)) continue
-      p.track.points.push({ time: frame.time, box: frame.faces[p.face] })
+      p.track.points.push({ time: frame.time, region: frame.faces[p.face] })
       usedTracks.add(p.track)
       usedFaces.add(p.face)
     }
-    frame.faces.forEach((box, i) => {
-      if (!usedFaces.has(i)) tracks.push({ id: nextId++, points: [{ time: frame.time, box }] })
+    frame.faces.forEach((region, i) => {
+      if (!usedFaces.has(i)) tracks.push({ id: nextId++, points: [{ time: frame.time, region }] })
     })
   }
   return tracks
 }
 
+const lerpBox = (a: FaceBox, b: FaceBox, k: number): FaceBox => ({
+  x: a.x + (b.x - a.x) * k,
+  y: a.y + (b.y - a.y) * k,
+  width: a.width + (b.width - a.width) * k,
+  height: a.height + (b.height - a.height) * k,
+})
+
 /** Where a track's face is at `time`, or null when it is off screen. */
-export function boxAt(track: Track, time: number): FaceBox | null {
+export function regionAt(track: Track, time: number): Region | null {
   const pts = track.points
   const first = pts[0]
   const last = pts[pts.length - 1]
   if (time < first.time - HOLD || time > last.time + HOLD) return null
-  if (time <= first.time) return first.box
-  if (time >= last.time) return last.box
+  if (time <= first.time) return first.region
+  if (time >= last.time) return last.region
 
   let i = 1
   while (pts[i].time < time) i++
@@ -87,16 +100,10 @@ export function boxAt(track: Track, time: number): FaceBox | null {
   const b = pts[i]
   // A long gap inside a track: hold each side rather than sliding across the frame.
   if (b.time - a.time > MAX_GAP) {
-    if (time - a.time <= HOLD) return a.box
-    if (b.time - time <= HOLD) return b.box
+    if (time - a.time <= HOLD) return a.region
+    if (b.time - time <= HOLD) return b.region
     return null
   }
   const k = (time - a.time) / (b.time - a.time)
-  const mix = (p: number, q: number) => p + (q - p) * k
-  return {
-    x: mix(a.box.x, b.box.x),
-    y: mix(a.box.y, b.box.y),
-    width: mix(a.box.width, b.box.width),
-    height: mix(a.box.height, b.box.height),
-  }
+  return { face: lerpBox(a.region.face, b.region.face, k), eyes: lerpBox(a.region.eyes, b.region.eyes, k) }
 }
