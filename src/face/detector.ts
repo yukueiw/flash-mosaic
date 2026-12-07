@@ -8,7 +8,9 @@ const MODEL_PATH = '/models/blaze_face_short_range.tflite'
 
 // The model looks at a small thumbnail of whatever it is given, so faces far
 // from the camera vanish. Also scanning overlapping tiles makes them bigger.
-const TILE_GRIDS = [2, 3]
+/** Photos: 2x2 and 3x3. Video uses only 2x2 to stay fast enough. */
+export const PHOTO_GRIDS = [2, 3]
+export const VIDEO_GRIDS = [2]
 const TILE_OVERLAP = 1.5
 const TILE_MAX_EDGE = 1024
 
@@ -31,7 +33,17 @@ function getDetector(): Promise<FaceDetector | null> {
   return detectorPromise
 }
 
-interface Scored extends FaceBox {
+export interface Point {
+  x: number
+  y: number
+}
+
+/** A face box plus, when the model reports them, both eye centers (0..1 coords). */
+export interface DetectedFace extends FaceBox {
+  eyes?: [Point, Point]
+}
+
+interface Scored extends DetectedFace {
   score: number
 }
 
@@ -44,16 +56,21 @@ function overlapRatio(a: FaceBox, b: FaceBox): number {
 }
 
 /** The same face found in several tiles: keep the most confident one. */
-function mergeDuplicates(found: Scored[]): FaceBox[] {
+function mergeDuplicates(found: Scored[]): DetectedFace[] {
   const kept: Scored[] = []
   for (const f of [...found].sort((a, b) => b.score - a.score)) {
     if (kept.every((k) => overlapRatio(k, f) < 0.5)) kept.push(f)
   }
-  return kept.map(({ x, y, width, height }) => ({ x, y, width, height }))
+  return kept.map(({ score: _score, ...face }) => face)
 }
 
 /** Returns face boxes in 0..1 coordinates, or null if detection is unavailable. */
-export async function detectFaces(image: ImageBitmap, width: number, height: number): Promise<FaceBox[] | null> {
+export async function detectFaces(
+  image: CanvasImageSource & TexImageSource,
+  width: number,
+  height: number,
+  grids: number[] = PHOTO_GRIDS,
+): Promise<DetectedFace[] | null> {
   const detector = await getDetector()
   if (!detector) return null
 
@@ -62,7 +79,14 @@ export async function detectFaces(image: ImageBitmap, width: number, height: num
     for (const d of detector.detect(source).detections) {
       const b = d.boundingBox
       if (!b) continue
+      // BlazeFace keypoints: 0 and 1 are the eyes, normalized to the source given.
+      const k = d.keypoints
+      const toImage = (p: { x: number; y: number }): Point => ({
+        x: (sx + p.x * sw) / width,
+        y: (sy + p.y * sh) / height,
+      })
       found.push({
+        eyes: k.length >= 2 ? [toImage(k[0]), toImage(k[1])] : undefined,
         x: (sx + (b.originX * sw) / cw) / width,
         y: (sy + (b.originY * sh) / ch) / height,
         width: (b.width * sw) / cw / width,
@@ -76,7 +100,7 @@ export async function detectFaces(image: ImageBitmap, width: number, height: num
 
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')!
-  for (const n of TILE_GRIDS) {
+  for (const n of grids) {
     const tw = Math.min(width, (width / n) * TILE_OVERLAP)
     const th = Math.min(height, (height / n) * TILE_OVERLAP)
     const scale = Math.min(1, TILE_MAX_EDGE / Math.max(tw, th))
@@ -90,9 +114,9 @@ export async function detectFaces(image: ImageBitmap, width: number, height: num
         collect(canvas, sx, sy, tw, th, canvas.width, canvas.height)
       }
     }
-    // Let the page breathe between grids so the spinner keeps moving.
-    await new Promise((r) => setTimeout(r, 0))
   }
+  // Let the page breathe so progress keeps moving.
+  await new Promise((r) => setTimeout(r, 0))
 
   return mergeDuplicates(found)
 }
