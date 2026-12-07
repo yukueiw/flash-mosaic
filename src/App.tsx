@@ -34,6 +34,15 @@ export default function App() {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [batch, setBatch] = useState<Batch | null>(null)
+  const [toast, setToast] = useState(false)
+  const toastTimer = useRef(0)
+
+  const showDone = (ok: boolean) => {
+    if (!ok) return
+    clearTimeout(toastTimer.current)
+    setToast(true)
+    toastTimer.current = window.setTimeout(() => setToast(false), 2000)
+  }
 
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0]
 
@@ -97,7 +106,7 @@ export default function App() {
       renderer.render(resolveParams(filter), strength / 100)
       const blob = await renderer.toBlob()
       const name = `${fileNameRef.current}_${filter.id}.jpg`
-      await deliverFiles([new File([blob], name, { type: 'image/jpeg' })])
+      showDone(await deliverFiles([new File([blob], name, { type: 'image/jpeg' })]))
     } finally {
       setSaving(false)
     }
@@ -254,7 +263,7 @@ export default function App() {
                   )}
                   <p className="muted small">批次處理只用自動找到的臉，手動標記只套用在上面這張</p>
                   <div className="batch-actions">
-                    <button className="save" disabled={!batch.result.files.length} onClick={() => deliverFiles(batch.result!.files)}>
+                    <button className="save" disabled={!batch.result.files.length} onClick={async () => showDone(await deliverFiles(batch.result!.files))}>
                       儲存 {batch.result.files.length} 張照片
                     </button>
                     <button className="mark" onClick={() => setBatch(null)}>
@@ -266,6 +275,12 @@ export default function App() {
             </div>
           )}
         </>
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          完成 ✓
+        </div>
       )}
 
       <footer className="muted small">照片只在你的裝置上處理，不會上傳到任何地方。</footer>

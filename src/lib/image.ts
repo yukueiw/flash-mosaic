@@ -22,11 +22,17 @@ export const baseName = (file: File) => file.name.replace(/\.[^.]+$/, '') || 'ph
 /**
  * Hands files to the user. On phones the share sheet is how photos reach the
  * camera roll ("Save Image"); elsewhere they download. Must run inside a tap.
+ * Resolves true once the user picked an action, false if they cancelled.
  */
-export async function deliverFiles(files: File[]): Promise<void> {
+export async function deliverFiles(files: File[]): Promise<boolean> {
   if (navigator.canShare?.({ files })) {
-    await navigator.share({ files }).catch(() => {})
-    return
+    try {
+      await navigator.share({ files })
+      return true
+    } catch {
+      // Cancelled. The browser never says which action was picked, only that one was.
+      return false
+    }
   }
   for (const file of files) {
     const url = URL.createObjectURL(file)
@@ -38,4 +44,5 @@ export async function deliverFiles(files: File[]): Promise<void> {
     // Browsers drop rapid back-to-back downloads.
     await new Promise((r) => setTimeout(r, 250))
   }
+  return true
 }
