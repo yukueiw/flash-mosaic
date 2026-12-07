@@ -24,13 +24,16 @@ export default function App() {
 
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0]
 
-  useEffect(() => {
-    if (!canvasRef.current || rendererRef.current) return
-    try {
-      rendererRef.current = new FlashRenderer(canvasRef.current)
-    } catch (e) {
-      setError((e as Error).message)
+  // Created on first use so a missing WebGL shows an error instead of a blank page.
+  const getRenderer = useCallback((): FlashRenderer | null => {
+    if (!rendererRef.current && canvasRef.current) {
+      try {
+        rendererRef.current = new FlashRenderer(canvasRef.current)
+      } catch (e) {
+        setError((e as Error).message)
+      }
     }
+    return rendererRef.current
   }, [])
 
   useEffect(() => {
@@ -39,9 +42,9 @@ export default function App() {
   }, [hasImage, filter, strength, comparing, faces])
 
   const openFile = useCallback(async (file: File) => {
-    const renderer = rendererRef.current
-    if (!renderer) return
     setError('')
+    const renderer = getRenderer()
+    if (!renderer) return
     try {
       let bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
       const limit = Math.min(MAX_EDGE, renderer.maxSize)
@@ -73,7 +76,7 @@ export default function App() {
       console.error(e)
       setError('這個檔案打不開，請換一張 JPG 或 PNG 照片試試')
     }
-  }, [])
+  }, [getRenderer])
 
   const pickFilter = (id: string) => {
     const next = FILTERS.find((f) => f.id === id)!
