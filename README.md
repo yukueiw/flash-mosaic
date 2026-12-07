@@ -21,7 +21,7 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 
 - Vite + React + TypeScript
 - WebGL for the filter effects
-- MediaPipe Face Detector (files self-hosted in `public/`, no CDN at runtime)
+- MediaPipe Face Detector (short-range for photos, full-range for video) and Object Detector for people; all files self-hosted in `public/`, no CDN at runtime
 - Mediabunny for reading and writing video with WebCodecs (MPL-2.0, used unmodified)
 - Vercel for hosting (auto-deploys from GitHub)
 

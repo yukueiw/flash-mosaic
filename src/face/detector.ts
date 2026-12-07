@@ -1,10 +1,21 @@
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision'
+
+type WasmFileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>
 import type { FaceBox } from '../engine/renderer'
 
 // Files are served from our own site (see scripts/setup-assets.mjs). Nothing
 // about the photo is sent anywhere; detection runs in the browser.
 const WASM_PATH = '/mediapipe'
-const MODEL_PATH = '/models/blaze_face_short_range.tflite'
+
+/**
+ * short: faces within about 2 m, made for selfies; photos use it.
+ * full: faces within about 5 m from a back camera; video uses it.
+ */
+export type FaceModel = 'short' | 'full'
+const MODEL_PATHS: Record<FaceModel, string> = {
+  short: '/models/blaze_face_short_range.tflite',
+  full: '/models/blaze_face_full_range.tflite',
+}
 
 // The model looks at a small thumbnail of whatever it is given, so faces far
 // from the camera vanish. Also scanning overlapping tiles makes them bigger.
@@ -14,23 +25,36 @@ export const VIDEO_GRIDS = [2]
 const TILE_OVERLAP = 1.5
 const TILE_MAX_EDGE = 1024
 
-let detectorPromise: Promise<FaceDetector | null> | null = null
+let filesetPromise: Promise<WasmFileset> | null = null
 
-function getDetector(): Promise<FaceDetector | null> {
-  detectorPromise ??= (async () => {
-    try {
-      const fileset = await FilesetResolver.forVisionTasks(WASM_PATH)
-      return await FaceDetector.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: MODEL_PATH },
-        runningMode: 'IMAGE',
-        minDetectionConfidence: 0.5,
-      })
-    } catch (err) {
-      console.warn('Face detection unavailable:', err)
-      return null
-    }
-  })()
-  return detectorPromise
+/** The MediaPipe runtime, shared by every detector. */
+export function getFileset(): Promise<WasmFileset> {
+  filesetPromise ??= FilesetResolver.forVisionTasks(WASM_PATH)
+  return filesetPromise
+}
+
+const detectors = new Map<FaceModel, Promise<FaceDetector | null>>()
+
+function getDetector(model: FaceModel): Promise<FaceDetector | null> {
+  if (!detectors.has(model)) {
+    detectors.set(
+      model,
+      (async () => {
+        try {
+          return await FaceDetector.createFromOptions(await getFileset(), {
+            baseOptions: { modelAssetPath: MODEL_PATHS[model] },
+            runningMode: 'IMAGE',
+            minDetectionConfidence: 0.5,
+          })
+        } catch (err) {
+          console.warn(`Face detection (${model}) unavailable:`, err)
+          // If the long-range model is missing, the short-range one still works.
+          return model === 'full' ? getDetector('short') : null
+        }
+      })(),
+    )
+  }
+  return detectors.get(model)!
 }
 
 export interface Point {
@@ -47,7 +71,7 @@ interface Scored extends DetectedFace {
   score: number
 }
 
-function overlapRatio(a: FaceBox, b: FaceBox): number {
+export function overlapRatio(a: FaceBox, b: FaceBox): number {
   const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
   const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
   if (w <= 0 || h <= 0) return 0
@@ -70,8 +94,9 @@ export async function detectFaces(
   width: number,
   height: number,
   grids: number[] = PHOTO_GRIDS,
+  model: FaceModel = 'short',
 ): Promise<DetectedFace[] | null> {
-  const detector = await getDetector()
+  const detector = await getDetector(model)
   if (!detector) return null
 
   const found: Scored[] = []

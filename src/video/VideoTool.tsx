@@ -3,6 +3,7 @@ import { baseName, deliverFiles } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
 import type { Coverage } from './mosaic'
 import { analyze, exportVideo, MAX_SECONDS, readInfo, VideoError, type VideoInfo } from './pipeline'
+import { estimateMB, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { formatTime } from '../lib/time'
 import { ReviewPanel } from './ReviewPanel'
 import type { Track } from './tracker'
@@ -21,6 +22,7 @@ export function VideoTool() {
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
   const [coverage, setCoverage] = useState<Coverage>('eyes')
+  const [quality, setQuality] = useState<OutputQuality>('standard')
   const [source, setSource] = useState<{ file: File; info: VideoInfo } | null>(null)
   const [tracks, setTracks] = useState<Track[]>([])
   const [kept, setKept] = useState<Set<number>>(new Set())
@@ -53,6 +55,7 @@ export function VideoTool() {
       setTracks(found)
       setKept(new Set())
       setSource({ file, info })
+      setQuality('standard')
       setStage({ name: 'review' })
     } catch (e) {
       fail(e, abort.signal.aborted, { name: 'idle' })
@@ -68,8 +71,11 @@ export function VideoTool() {
       setStage({ name: 'exporting', progress: 0 })
       const blob = await exportVideo(
         source.file,
+        source.info,
         tracks.filter((t) => !kept.has(t.id)),
         coverage,
+        // The high preset has a shorter limit; longer videos use standard.
+        source.info.duration > QUALITY[quality].maxSeconds ? 'standard' : quality,
         (p) => setStage({ name: 'exporting', progress: p }),
         abort.signal,
       )
@@ -115,6 +121,43 @@ export function VideoTool() {
     </div>
   )
 
+  const tooLongFor = (q: OutputQuality) => !!source && source.info.duration > QUALITY[q].maxSeconds
+
+  const sizeFor = (q: OutputQuality) => {
+    if (!source) return ''
+    const { width, height, fps, bitrate, duration } = source.info
+    const size = outputSize(width, height, QUALITY[q])
+    const mb = estimateMB(outputBitrate(size.width, size.height, fps, bitrate, QUALITY[q]), duration)
+    return `${Math.max(size.width, size.height) >= 3800 ? '4K' : `${Math.min(size.width, size.height)}p`}・約 ${mb} MB`
+  }
+
+  const qualityPicker = (
+    <div className="quality">
+      <div className="coverage" role="radiogroup" aria-label="畫質">
+        <span>畫質　</span>
+        {(['standard', 'high'] as const).map((q) => (
+          <button
+            key={q}
+            role="radio"
+            aria-checked={quality === q}
+            className={quality === q ? 'chip on' : 'chip'}
+            disabled={tooLongFor(q)}
+            onClick={() => setQuality(q)}
+          >
+            {QUALITY[q].label}
+          </button>
+        ))}
+      </div>
+      <p className="muted small">
+        {QUALITY[quality].detail}・{sizeFor(quality)}
+        {tooLongFor('high') && `。高畫質目前最長 ${formatTime(QUALITY.high.maxSeconds)}`}
+      </p>
+      {source?.info.hdr && (
+        <p className="muted small">這支影片是 HDR。輸出會轉成一般色彩（SDR），亮部和顏色可能看起來比原片平一點。</p>
+      )}
+    </div>
+  )
+
   if (stage.name === 'review' && source) {
     return (
       <>
@@ -130,6 +173,7 @@ export function VideoTool() {
         />
         {coveragePicker}
         {coverage === 'eyes' && <p className="muted small">只遮眼睛比較自然，但認識的人仍可能認出來。</p>}
+        {qualityPicker}
         {error && <p className="error">{error}</p>}
         <button className="save" onClick={render} disabled={blurred === 0}>
           {blurred === 0 ? '沒有要打碼的臉' : `輸出影片（${blurred} 張臉打碼）`}
@@ -154,8 +198,8 @@ export function VideoTool() {
             <progress max={1} value={stage.progress} />
             <p className="muted small">
               {stage.name === 'analyzing'
-                ? '逐格找出影片裡的臉，找完可以選擇要打碼誰'
-                : `替 ${blurred} 張臉打上馬賽克（${COVERAGE_LABEL[coverage]}）`}
+                ? '逐格找出影片裡的臉和人（側臉、背影、遠處的人也會找），找完可以選擇要打碼誰'
+                : `替 ${blurred} 張臉打上馬賽克（${COVERAGE_LABEL[coverage]}・${QUALITY[quality].label}）`}
             </p>
             <p className="muted small">處理期間請不要切換 App 或鎖定螢幕</p>
             <button className="mark" onClick={cancel}>
