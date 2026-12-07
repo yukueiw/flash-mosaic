@@ -19,7 +19,7 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 
 ## Stack
 
-- Vite + React + TypeScript
+- Vite + React + TypeScript; Inter self-hosted via @fontsource (no font CDN)
 - WebGL for the filter effects
 - MediaPipe Face Detector (short-range for photos, full-range for video) and Object Detector for people; all files self-hosted in `public/`, no CDN at runtime
 - Mediabunny for reading and writing video with WebCodecs (MPL-2.0, used unmodified)
@@ -32,6 +32,13 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 
 `npm run dev` and `npm run build` first run `scripts/setup-assets.mjs`, which copies the
 MediaPipe files and downloads the face model into `public/` (both git-ignored).
+
+## Change the brand colors
+
+Colors live in one file, `src/brand.json`, shared by the interface and the app icon.
+Edit it, run `npm run icons` to redraw the icon PNGs, and commit both.
+People who already added the app to their home screen keep the old icon until they re-add it,
+so settle the icon before a public launch.
 
 ## Add a filter
 

@@ -1,14 +1,23 @@
+/*
+ * Theme. Colors come from src/brand.json at startup (see main.tsx), so the app
+ * icon and the interface always change together. The values here are only
+ * fallbacks for the first paint.
+ */
 :root {
-  --bg: #111;
-  --panel: #1c1c1e;
-  --text: #f2f2f2;
-  --muted: #9a9a9f;
-  --accent: #ffd34d;
-  --border: #2c2c2e;
+  --paper: #ffffff;
+  --ink: #111111;
+  --brand: #e6ded1;
+  --stone: #edeae4;
+  --muted: #6b6b6b;
+  --line: #e4e2de;
+  --danger: #b3261e;
+  --keep: #1f7a3f;
+  --wordmark: 'Inter', -apple-system, system-ui, sans-serif;
   font: 16px/1.5 -apple-system, 'PingFang TC', 'Noto Sans TC', system-ui, sans-serif;
-  color: var(--text);
-  background: var(--bg);
+  color: var(--ink);
+  background: var(--paper);
   -webkit-font-smoothing: antialiased;
+  color-scheme: light;
 }
 
 * {
@@ -29,5 +38,5 @@ button {
 .app {
   max-width: 720px;
   margin: 0 auto;
-  padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+  padding: 0 20px calc(24px + env(safe-area-inset-bottom));
 }
