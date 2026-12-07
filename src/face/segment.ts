@@ -18,15 +18,25 @@ const PAD = 0.15
 // Points down a person's middle, as fractions of their box height: head, chest, belly, hips.
 const SPINE = [0.07, 0.25, 0.42, 0.58]
 
+/** What happened while outlining, for the ?debug=1 view. */
+export const outlineLog: string[] = []
+const log = (line: string) => {
+  outlineLog.push(line)
+  if (outlineLog.length > 40) outlineLog.shift()
+}
+
 let segmenterPromise: Promise<InteractiveSegmenter | null> | null = null
 
 function getSegmenter() {
   segmenterPromise ??= (async () => {
     try {
-      return await InteractiveSegmenter.createFromOptions(await getFileset(), {
+      const seg = await InteractiveSegmenter.createFromOptions(await getFileset(), {
         baseOptions: { modelAssetPath: MODEL_PATH },
       })
+      log('model: loaded')
+      return seg
     } catch (err) {
+      log(`model: failed to load (${String(err).slice(0, 160)})`)
       console.warn('Person outlines unavailable:', err)
       return null
     }
@@ -86,19 +96,33 @@ export async function outlinePerson(
     try {
       model.setImage(crop)
       const result = model.segment(strokes)
-      const mask = toAlpha(result.hasUint8Array() ? result.getAsUint8Array() : result.getAsFloat32Array(), result.width, result.height)
+      const values = result.hasUint8Array() ? result.getAsUint8Array() : result.getAsFloat32Array()
+      const { mask, note } = toAlpha(values, result.width, result.height)
+      log(`crop ${cw}×${ch}, ${strokes.length} strokes → ${note}`)
       result.close()
       if (mask) return { rect, mask }
     } catch (err) {
+      log(`outline failed (${String(err).slice(0, 160)})`)
       console.warn('Outline failed, using a plain shape:', err)
     }
   }
   return { rect, mask: plainShape(cw, ch, box, rect) }
 }
 
-/** Mask values (0..1 floats or 0..255 bytes) to a white-on-transparent canvas; null if almost empty. */
-function toAlpha(values: Float32Array | Uint8Array, w: number, h: number): HTMLCanvasElement | null {
-  const bytes = values instanceof Uint8Array
+/**
+ * Mask values to a white-on-transparent canvas. The model's output scale is
+ * not documented, so the cut-off is picked from the values themselves:
+ * 0..255 bytes, 0..1 probabilities, or raw scores around 0. Null when the
+ * result is nearly empty or nearly everything (not one person).
+ */
+function toAlpha(values: Float32Array | Uint8Array, w: number, h: number): { mask: HTMLCanvasElement | null; note: string } {
+  let min = Infinity
+  let max = -Infinity
+  for (let i = 0; i < values.length; i++) {
+    if (values[i] < min) min = values[i]
+    if (values[i] > max) max = values[i]
+  }
+  const cut = max > 1.5 ? (max > 2 && max <= 255 && min >= 0 ? max / 2 : 0) : min < 0 ? 0 : 0.5
   const c = document.createElement('canvas')
   c.width = w
   c.height = h
@@ -106,14 +130,15 @@ function toAlpha(values: Float32Array | Uint8Array, w: number, h: number): HTMLC
   const img = ctx.createImageData(w, h)
   let count = 0
   for (let i = 0; i < values.length; i++) {
-    const v = bytes ? values[i] / 255 : values[i]
-    if (v < 0.5) continue
+    if (values[i] <= cut) continue
     img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
     count++
   }
-  if (count < values.length * 0.03) return null
+  const share = count / values.length
+  const note = `mask ${w}×${h}, values ${min.toFixed(2)}..${max.toFixed(2)}, cut ${cut.toFixed(2)}, covers ${(share * 100).toFixed(0)}%`
+  if (share < 0.03 || share > 0.95) return { mask: null, note: note + ' → plain shape' }
   ctx.putImageData(img, 0, 0)
-  return c
+  return { mask: c, note: note + ' → used' }
 }
 
 /** A rounded head on rounded shoulders, filling the person box. */

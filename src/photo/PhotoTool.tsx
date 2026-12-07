@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlashRenderer } from '../engine/renderer'
 import { detectFaces, type DetectedFace } from '../face/detector'
 import { detectPeople } from '../face/people'
-import { outlinePerson, type Outline } from '../face/segment'
+import { outlineLog, outlinePerson, type Outline } from '../face/segment'
 import { FaceEditor } from '../face/FaceEditor'
 import { newFaceId, type Face } from '../face/faces'
 import { FILTERS, resolveParams } from '../filters'
@@ -14,6 +14,8 @@ import { applyMask, buildTargets, mainSubject, MASK_STYLES, targetAt, type MaskS
 
 // A press shorter than this is a tap (switch a person); longer shows the original.
 const HOLD_MS = 220
+// Add ?debug=1 to the address to see what the outline model did.
+const DEBUG = new URLSearchParams(location.search).has('debug')
 
 type Detection = 'idle' | 'detecting' | 'done' | 'off'
 
@@ -351,6 +353,16 @@ export function PhotoTool() {
                     ? '正在描出每個人的輪廓…'
                     : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
+          )}
+
+          {DEBUG && maskStyle !== 'none' && (
+            <pre className="debug">
+              {[
+                `targets: ${targets.map((t) => `#${t.id}@${Math.round((t.body.x + t.body.width / 2) * 100)}%`).join(' ')}`,
+                `kept: ${[...kept].join(', ') || 'none'}`,
+                ...outlineLog,
+              ].join('\n')}
+            </pre>
           )}
 
           <button className="save" onClick={save} disabled={saving || !!batch || (maskStyle === 'silhouette' && outlining)}>

@@ -606,3 +606,12 @@
 .mask-status {
   margin: 8px 0 14px;
 }
+
+.debug {
+  font: 11px/1.4 ui-monospace, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--stone);
+  padding: 10px;
+  margin: 0 0 12px;
+}
