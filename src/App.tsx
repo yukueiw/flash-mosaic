@@ -5,6 +5,7 @@ import { FaceEditor } from './face/FaceEditor'
 import { newFaceId, type Face } from './face/faces'
 import { FILTERS, resolveParams } from './filters'
 import { BATCH_LIMIT, runBatch, type BatchResult } from './lib/batch'
+import { readCaptureDate, withCaptureDate, type CaptureDate } from './lib/exif'
 import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from './lib/image'
 import './App.css'
 
@@ -22,6 +23,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rendererRef = useRef<FlashRenderer | null>(null)
   const fileNameRef = useRef('photo')
+  const captureRef = useRef<CaptureDate | null>(null)
 
   const [hasImage, setHasImage] = useState(false)
   const [filterId, setFilterId] = useState(FILTERS[0].id)
@@ -71,6 +73,7 @@ export default function App() {
     try {
       const bitmap = await loadBitmap(file, Math.min(MAX_EDGE, renderer.maxSize))
       fileNameRef.current = baseName(file)
+      captureRef.current = await readCaptureDate(file)
       renderer.setImage(bitmap, bitmap.width, bitmap.height)
       setAspect(bitmap.width / bitmap.height)
       setFaces([])
@@ -104,7 +107,7 @@ export default function App() {
     setSaving(true)
     try {
       renderer.render(resolveParams(filter), strength / 100)
-      const blob = await renderer.toBlob()
+      const blob = await withCaptureDate(await renderer.toBlob(), captureRef.current)
       const name = `${fileNameRef.current}_${filter.id}.jpg`
       showDone(await deliverFiles([new File([blob], name, { type: 'image/jpeg' })]))
     } finally {

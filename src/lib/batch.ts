@@ -1,6 +1,7 @@
 import type { EffectParams } from '../engine/effects'
 import { FlashRenderer } from '../engine/renderer'
 import { detectFaces } from '../face/detector'
+import { readCaptureDate, withCaptureDate } from './exif'
 import { baseName, loadBitmap, MAX_EDGE } from './image'
 
 export const BATCH_LIMIT = 20
@@ -34,7 +35,7 @@ export async function runBatch(
       renderer.setFaces((await detectFaces(bitmap, bitmap.width, bitmap.height)) ?? [])
       bitmap.close()
       renderer.render(params, strength)
-      const blob = await renderer.toBlob()
+      const blob = await withCaptureDate(await renderer.toBlob(), await readCaptureDate(input))
       files.push(new File([blob], `${baseName(input)}_${suffix}.jpg`, { type: 'image/jpeg' }))
     } catch (err) {
       console.error(err)
