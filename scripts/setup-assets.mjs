@@ -19,6 +19,11 @@ const MODELS = [
     url: 'https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Full-Range/resolve/main/blaze_face_full_range.tflite',
   },
   {
+    // Outlines of people (and 20 other everyday things), for the silhouette style.
+    file: 'deeplab_v3.tflite',
+    url: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/deeplab_v3/float32/1/deeplab_v3.tflite',
+  },
+  {
     // Whole people, for side views, backs and people too far for a face model.
     file: 'efficientdet_lite0.tflite',
     url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
