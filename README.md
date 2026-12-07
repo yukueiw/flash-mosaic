@@ -13,8 +13,8 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 | --- | --- | --- |
 | M1 | Flash filter MVP: one photo, presets, strength, compare, export | Done |
 | M2 | Filter full version: manual faces, small-face detection, batch, deploy | Done |
-| M3 | Video face detection + mosaic everyone | In progress |
-| M4 | Pick who to keep + manual fixes | Planned |
+| M3 | Video face detection + mosaic everyone | Done |
+| M4 | Pick who to keep + manual fixes | In progress |
 | M5 | Face matching (optional) | Later |
 
 ## Stack

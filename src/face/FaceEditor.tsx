@@ -6,6 +6,8 @@ interface Props {
   /** Image width / height, so a new face comes out as an upright oval. */
   aspect: number
   onChange: (faces: Face[]) => void
+  /** Called when a gesture ends (drag released or a face added), with the face it touched. */
+  onCommit?: (face: Face) => void
 }
 
 type Drag = {
@@ -22,7 +24,7 @@ const MIN_SIZE = 0.03
  * Circles over the photo for every face the filter will light. Tap empty space
  * to add one, drag to move, drag the corner dot to resize, × to remove.
  */
-export function FaceEditor({ faces, aspect, onChange }: Props) {
+export function FaceEditor({ faces, aspect, onChange, onCommit }: Props) {
   const layerRef = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
 
@@ -37,7 +39,9 @@ export function FaceEditor({ faces, aspect, onChange }: Props) {
     // About 15% of the shorter side, a little taller than wide like a face.
     const w = 0.15 * Math.min(1, 1 / aspect)
     const h = w * aspect * 1.25
-    onChange([...faces, { id: newFaceId(), source: 'manual', x: p.x - w / 2, y: p.y - h / 2, width: w, height: h }])
+    const face: Face = { id: newFaceId(), source: 'manual', x: p.x - w / 2, y: p.y - h / 2, width: w, height: h }
+    onChange([...faces, face])
+    onCommit?.(face)
   }
 
   const startDrag = (e: React.PointerEvent, face: Face, mode: Drag['mode']) => {
@@ -68,7 +72,10 @@ export function FaceEditor({ faces, aspect, onChange }: Props) {
   }
 
   const endDrag = () => {
+    const d = drag.current
     drag.current = null
+    const face = d && faces.find((f) => f.id === d.id)
+    if (face) onCommit?.(face)
   }
 
   return (
