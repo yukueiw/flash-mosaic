@@ -1,0 +1,7 @@
+{
+  "_comment": "The one place to change the brand. Edit, then run `npm run icons` to redraw the app icon. The interface reads these colors at startup.",
+  "brand": "#E6DED1",
+  "ink": "#111111",
+  "paper": "#FFFFFF",
+  "stone": "#EDEAE4"
+}

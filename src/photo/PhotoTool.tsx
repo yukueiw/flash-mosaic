@@ -126,17 +126,13 @@ export function PhotoTool() {
 
   return (
     <>
-      <header className="top">
-        <span />
+      <section className="stage">
         {hasImage && (
-          <label className="link">
+          <label className="stage-action">
             換一張
             <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && openFile(e.target.files[0])} />
           </label>
         )}
-      </header>
-
-      <section className="stage">
         <div className={hasImage ? 'canvas-wrap' : 'canvas-wrap hidden'}>
           <canvas
             ref={canvasRef}
@@ -174,7 +170,7 @@ export function PhotoTool() {
           <div className="status-row">
             <p className="status">
               {editing ? (
-                <span>點照片加臉 · 拖曳移動 · 拉右下角圓點調大小</span>
+                <span>點照片加臉 · 拖曳移動 · 拉右下角方塊調大小</span>
               ) : (
                 <>
                   {detection === 'detecting' && '正在找臉…'}
@@ -197,8 +193,12 @@ export function PhotoTool() {
             <p className="hint small">戴帽子、臉被擋住或離太遠時常常找不到，可以按「標記臉部」自己點。</p>
           )}
 
+          <div className="section-head">
+            <span className="eyebrow">FILTER</span>
+            <span className="muted small">{filter.description}</span>
+          </div>
           <div className="filters" role="radiogroup" aria-label="濾鏡">
-            {FILTERS.map((f) => (
+            {FILTERS.map((f, i) => (
               <button
                 key={f.id}
                 role="radio"
@@ -206,16 +206,16 @@ export function PhotoTool() {
                 className={f.id === filter.id ? 'chip on' : 'chip'}
                 onClick={() => pickFilter(f.id)}
               >
+                <span className="idx">{String(i + 1).padStart(2, '0')}</span>
                 {f.name}
               </button>
             ))}
           </div>
-          <p className="muted small">{filter.description}</p>
 
           <label className="slider">
-            <span>強度</span>
+            <span className="eyebrow">強度</span>
             <input type="range" min={0} max={100} value={strength} onChange={(e) => setStrength(+e.target.value)} />
-            <span className="num">{strength}%</span>
+            <span className="num">{strength}</span>
           </label>
 
           <button className="save" onClick={save} disabled={saving || !!batch}>

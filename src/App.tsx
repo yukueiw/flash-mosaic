@@ -12,6 +12,10 @@ export default function App() {
 
   return (
     <main className="app">
+      <header className="masthead">
+        <h1 className="wordmark">LIGHTMASK</h1>
+        <span className="eyebrow">ON-DEVICE · 不上傳</span>
+      </header>
       <nav className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'photo'} className={tab === 'photo' ? 'on' : ''} onClick={() => setTab('photo')}>
           照片閃光燈
@@ -36,7 +40,10 @@ export default function App() {
         )}
       </div>
 
-      <footer className="muted small">照片和影片只在你的裝置上處理，不會上傳到任何地方。</footer>
+      <footer className="colophon">
+        <span className="eyebrow">PROCESSED ON YOUR PHONE · NOTHING IS UPLOADED</span>
+        <span className="muted small">照片和影片只在你的裝置上處理，不會上傳到任何地方。</span>
+      </footer>
     </main>
   )
 }

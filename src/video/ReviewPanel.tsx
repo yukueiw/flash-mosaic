@@ -76,17 +76,20 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
       else covered.push(coverage === 'eyes' ? r.eyes : r.face)
     }
     pixelate(ctx, covered, coverage)
-    ctx.lineWidth = 2
-    ctx.setLineDash([6, 4])
-    ctx.strokeStyle = '#4cd964'
-    for (const b of outlined) ctx.strokeRect(b.x * canvas.width, b.y * canvas.height, b.width * canvas.width, b.height * canvas.height)
-    ctx.setLineDash([])
-    if (highlight) {
-      ctx.lineWidth = 3
-      ctx.strokeStyle = '#ffd34d'
-      const b = highlight
-      ctx.strokeRect(b.x * canvas.width - 3, b.y * canvas.height - 3, b.width * canvas.width + 6, b.height * canvas.height + 6)
+    // White over a dark edge, so the boxes show on light and dark footage alike.
+    const box = (b: FaceBox, pad: number, width: number, dash: number[]) => {
+      const r = [b.x * canvas.width - pad, b.y * canvas.height - pad, b.width * canvas.width + pad * 2, b.height * canvas.height + pad * 2] as const
+      ctx.setLineDash(dash)
+      ctx.lineWidth = width + 2
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)'
+      ctx.strokeRect(...r)
+      ctx.lineWidth = width
+      ctx.strokeStyle = '#FFFFFF'
+      ctx.strokeRect(...r)
     }
+    for (const b of outlined) box(b, 0, 1.5, [6, 4])
+    if (highlight) box(highlight, 4, 2.5, [])
+    ctx.setLineDash([])
   }, [tracks, kept, coverage, editingId, selectedId])
 
   // Redraw on every decoded frame while playing, and after seeks.
@@ -289,7 +292,7 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
           <p className="status">
             {tracks.length} 張臉：{blurred} 個打碼、{tracks.length - blurred} 個保留
           </p>
-          <p className="muted small">點預覽畫面上的臉切換打碼／保留（綠色虛線框 = 保留）。點下面的縮圖可以調整這個人的時間。</p>
+          <p className="muted small">點預覽畫面上的臉切換打碼／保留（虛線框 = 保留）。點下面的縮圖可以調整這個人的時間。</p>
 
           <div className="people">
             {tracks.map((t) => {
