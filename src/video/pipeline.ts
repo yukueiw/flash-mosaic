@@ -9,9 +9,10 @@ import {
   QUALITY_HIGH,
   VideoSampleSink,
 } from 'mediabunny'
+import type { FaceBox } from '../engine/renderer'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
 import { eyeBand, pixelate, type Coverage } from './mosaic'
-import { buildTracks, regionAt, type FrameFaces, type Track } from './tracker'
+import { regionAt, relink, Tracker, type Track } from './tracker'
 
 export const MAX_SECONDS = 180
 // Output is capped at 1080p so phones can keep up.
@@ -51,6 +52,23 @@ function fitCanvas(width: number, height: number, maxEdge: number) {
   return canvas
 }
 
+const thumbCanvas = document.createElement('canvas')
+thumbCanvas.width = thumbCanvas.height = 96
+
+function faceThumb(source: HTMLCanvasElement, f: FaceBox): string {
+  const W = source.width
+  const H = source.height
+  // Square crop around the face with a little margin.
+  const side = Math.max(f.width * W, f.height * H) * 1.3
+  const cx = (f.x + f.width / 2) * W
+  const cy = (f.y + f.height / 2) * H
+  const ctx = thumbCanvas.getContext('2d')!
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, 96, 96)
+  ctx.drawImage(source, cx - side / 2, cy - side / 2, side, side, 0, 0, 96, 96)
+  return thumbCanvas.toDataURL('image/jpeg', 0.7)
+}
+
 /** Pass 1: find faces about 10 times a second and link them into tracks. */
 export async function analyze(
   file: File,
@@ -64,7 +82,9 @@ export async function analyze(
     const duration = await input.computeDuration()
     const canvas = fitCanvas(track.displayWidth, track.displayHeight, ANALYSIS_EDGE)
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-    const frames: FrameFaces[] = []
+    const tracker = new Tracker()
+    // Biggest face seen so far per track: that crop becomes the thumbnail.
+    const thumbArea = new Map<Track, number>()
     let nextTime = -Infinity
 
     for await (const sample of new VideoSampleSink(track).samples()) {
@@ -75,16 +95,21 @@ export async function analyze(
         sample.draw(ctx, 0, 0, canvas.width, canvas.height)
         const faces = await detectFaces(canvas, canvas.width, canvas.height, VIDEO_GRIDS)
         if (faces === null) throw new VideoError('人臉偵測無法使用，請重新整理後再試')
-        frames.push({
-          time: sample.timestamp,
-          faces: faces.map((f) => ({ face: f, eyes: eyeBand(f, canvas.width, canvas.height) })),
+        const regions = faces.map((f) => ({ face: f, eyes: eyeBand(f, canvas.width, canvas.height) }))
+        tracker.add(sample.timestamp, regions).forEach((t, i) => {
+          const f = regions[i].face
+          const area = f.width * f.height
+          if (area > (thumbArea.get(t) ?? 0) * 1.2) {
+            thumbArea.set(t, area)
+            t.thumb = faceThumb(canvas, f)
+          }
         })
         onProgress(Math.min(1, sample.timestamp / duration))
       } finally {
         sample.close()
       }
     }
-    return buildTracks(frames)
+    return relink(tracker.tracks)
   } finally {
     input.dispose()
   }
