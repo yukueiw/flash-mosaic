@@ -1,4 +1,4 @@
-# 閃光濾鏡 flash-mosaic（暫名）
+# LightMask
 
 A photo flash filter and video face-mosaic tool that runs entirely in the browser.
 Photos and videos never leave the device: there is no server and no upload.
@@ -14,7 +14,7 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 | M1 | Flash filter MVP: one photo, presets, strength, compare, export | Done |
 | M2 | Filter full version: manual faces, small-face detection, batch, deploy | Done |
 | M3 | Video face detection + mosaic everyone | Done |
-| M4 | Pick who to keep + manual fixes | In progress |
+| M4 | Pick who to keep + manual fixes | Done |
 | M5 | Face matching (optional) | Later |
 
 ## Stack

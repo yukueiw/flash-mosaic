@@ -9,16 +9,37 @@ export interface QualityPreset {
   maxEdge: number
   /** H.264 bitrate for 1080p at 30 fps; scaled for other sizes and frame rates. */
   bitrate1080: number
-  /** Longest video this preset accepts, in seconds. */
-  maxSeconds: number
+  /**
+   * Longest video this preset accepts, in seconds. `disk`: the export streams
+   * into the device's private storage. `memory`: older browsers where the
+   * whole file must fit in memory until saved.
+   */
+  maxSeconds: { disk: number; memory: number }
 }
 
-// The whole output is held in memory until it is saved, so the bigger preset
-// gets a shorter limit to keep phones from running out.
+// Even with the file on disk, phones get hot and slow on long encodes, so
+// there is still a limit, lower for 4K.
 export const QUALITY: Record<OutputQuality, QualityPreset> = {
-  standard: { label: '標準', detail: '最高 1080p，檔案較小', maxEdge: 1920, bitrate1080: 8_000_000, maxSeconds: 180 },
-  high: { label: '高畫質', detail: '保留原解析度（最高 4K）', maxEdge: 3840, bitrate1080: 16_000_000, maxSeconds: 60 },
+  standard: {
+    label: '標準',
+    detail: '最高 1080p，檔案較小',
+    maxEdge: 1920,
+    bitrate1080: 8_000_000,
+    maxSeconds: { disk: 300, memory: 180 },
+  },
+  high: {
+    label: '高畫質',
+    detail: '保留原解析度（最高 4K）',
+    maxEdge: 3840,
+    bitrate1080: 16_000_000,
+    maxSeconds: { disk: 120, memory: 60 },
+  },
 }
+
+export const maxSecondsFor = (q: OutputQuality, disk: boolean) => QUALITY[q].maxSeconds[disk ? 'disk' : 'memory']
+
+/** The longest video accepted at all (the standard preset's limit). */
+export const maxSecondsAny = (disk: boolean) => Math.max(maxSecondsFor('standard', disk), maxSecondsFor('high', disk))
 
 /** Output size for a source size, fitted to the preset, rounded to even numbers. */
 export function outputSize(width: number, height: number, preset: QualityPreset) {

@@ -7,17 +7,18 @@ import {
   Mp4OutputFormat,
   Output,
   Quality,
+  StreamTarget,
   VideoSampleSink,
+  type Target,
 } from 'mediabunny'
 import type { FaceBox } from '../engine/renderer'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
 import { findHeadsWithoutFaces } from '../face/people'
 import { eyeBand, pixelate, type Coverage } from './mosaic'
+import { DiskFullError, DiskOutput } from './diskOutput'
 import { canEncode, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { regionAt, relink, Tracker, type Track } from './tracker'
 
-/** The longest any preset allows; checked before analysing. */
-export const MAX_SECONDS = Math.max(...Object.values(QUALITY).map((q) => q.maxSeconds))
 // The detector only needs a small picture; big frames just cost time.
 const ANALYSIS_EDGE = 1280
 // Look for faces this often; tracks fill in the frames between.
@@ -146,8 +147,11 @@ export async function exportVideo(
   signal: AbortSignal,
 ): Promise<Blob> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
-  const target = new BufferTarget()
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target })
+  // Stream into private storage when possible, so long videos never have to
+  // fit in memory. The index goes at the end then, which players handle fine.
+  const disk = await DiskOutput.create(`${Date.now()}.mp4`)
+  const target: Target = disk ? new StreamTarget(disk.writable, { chunked: true, chunkSize: 4 * 1024 * 1024 }) : new BufferTarget()
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: disk ? false : 'in-memory' }), target })
   const videoTrack = await input.getPrimaryVideoTrack()
   if (!videoTrack) throw new VideoError('這個檔案裡沒有影片')
 
@@ -193,9 +197,16 @@ export async function exportVideo(
   signal.addEventListener('abort', onAbort)
   try {
     await conversion.execute()
+  } catch (err) {
+    disk?.abort()
+    if (err instanceof DiskFullError || (err as Error)?.cause instanceof DiskFullError) {
+      throw new VideoError('手機的儲存空間不夠存這支影片，請清出一些空間，或改用標準畫質')
+    }
+    throw err
   } finally {
     signal.removeEventListener('abort', onAbort)
     input.dispose()
   }
-  return new Blob([target.buffer!], { type: 'video/mp4' })
+  if (disk) return disk.finish('video/mp4')
+  return new Blob([(target as BufferTarget).buffer!], { type: 'video/mp4' })
 }
