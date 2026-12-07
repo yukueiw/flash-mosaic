@@ -489,3 +489,12 @@ footer {
 .quality .coverage {
   margin-top: 8px;
 }
+
+.person.selected .person-thumb {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.edit-help .save.secondary {
+  margin-bottom: 0;
+}

@@ -15,6 +15,9 @@ export interface Track {
   points: { time: number; region: Region }[]
   /** Small picture of the face (data URL), for the people list. */
   thumb?: string
+  /** Set by the user to cut the covered time short, in seconds. */
+  trimStart?: number
+  trimEnd?: number
 }
 
 // A face not seen for this long starts a new track if it shows up again.
@@ -24,6 +27,10 @@ const MAX_GAP = 1.0
 export const HOLD = 0.1
 // A hand-placed box with one keyframe stays this long either side of it.
 export const MANUAL_HOLD = 1.0
+// Gaps up to this long are covered by sliding the box between the two sides.
+// Longer gaps (rejoined fragments) are only held briefly at each end, so a
+// stray detection cannot drag the mosaic across the frame for seconds.
+const SLIDE_GAP = 1.0
 // Fragments of one person: rejoin when the gap and the jump are this small.
 const RELINK_GAP = 2.0
 const RELINK_REACH = 1.5
@@ -142,6 +149,8 @@ const lerpBox = (a: FaceBox, b: FaceBox, k: number): FaceBox => ({
 export function regionAt(track: Track, time: number): Region | null {
   const pts = track.points
   if (pts.length === 0) return null
+  if (track.trimStart !== undefined && time < track.trimStart) return null
+  if (track.trimEnd !== undefined && time > track.trimEnd) return null
   const manual = track.source === 'manual'
   const hold = manual ? MANUAL_HOLD : HOLD
   const first = pts[0]
@@ -154,8 +163,13 @@ export function regionAt(track: Track, time: number): Region | null {
   while (pts[i].time < time) i++
   const a = pts[i - 1]
   const b = pts[i]
-  // Gaps inside a track are at most RELINK_GAP long, and the face was nearby on
-  // both sides, so it is most likely still there: keep covering it.
+  // Short gaps: the face is most likely still there, so keep covering it.
+  // Hand-placed keyframes always connect.
+  if (!manual && b.time - a.time > SLIDE_GAP) {
+    if (time - a.time <= HOLD) return a.region
+    if (b.time - time <= HOLD) return b.region
+    return null
+  }
   const k = (time - a.time) / (b.time - a.time)
   return { face: lerpBox(a.region.face, b.region.face, k), eyes: lerpBox(a.region.eyes, b.region.eyes, k) }
 }
@@ -171,5 +185,14 @@ export function setKeyframe(track: Track, time: number, region: Region): Track {
 /** First and last moment the track is covered, in seconds. */
 export function trackSpan(track: Track): [number, number] {
   const hold = track.source === 'manual' ? MANUAL_HOLD : HOLD
-  return [Math.max(0, track.points[0].time - hold), track.points[track.points.length - 1].time + hold]
+  let start = Math.max(0, track.points[0].time - hold)
+  let end = track.points[track.points.length - 1].time + hold
+  if (track.trimStart !== undefined) start = Math.max(start, track.trimStart)
+  if (track.trimEnd !== undefined) end = Math.min(end, track.trimEnd)
+  return [start, end]
+}
+
+/** The covered time before any trimming. */
+export function fullSpan(track: Track): [number, number] {
+  return trackSpan({ ...track, trimStart: undefined, trimEnd: undefined })
 }

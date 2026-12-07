@@ -6,6 +6,12 @@ import { getFileset, overlapRatio, type DetectedFace } from './detector'
 // too far away for a face model. The head is then estimated from the body.
 const MODEL_PATH = '/models/efficientdet_lite0.tflite'
 const MIN_SCORE = 0.4
+// Someone leaving the frame shows up as a thin slice of arm or shoulder at the
+// edge. Only count people cut off by the left or right edge when the model is
+// sure and the box still looks like a body, not a sliver.
+const EDGE = 0.01
+const EDGE_MIN_SCORE = 0.6
+const EDGE_MAX_TALLNESS = 3.2
 
 let detectorPromise: Promise<ObjectDetector | null> | null = null
 
@@ -66,8 +72,14 @@ export async function detectPeople(image: CanvasImageSource & TexImageSource, wi
     }
   }
 
+  const believable = found.filter((p) => {
+    const atEdge = p.x <= EDGE || p.x + p.width >= 1 - EDGE
+    if (!atEdge) return true
+    const tallness = (p.height * height) / (p.width * width)
+    return p.score >= EDGE_MIN_SCORE && tallness <= EDGE_MAX_TALLNESS
+  })
   const kept: (FaceBox & { score: number })[] = []
-  for (const p of found.sort((a, b) => b.score - a.score)) {
+  for (const p of believable.sort((a, b) => b.score - a.score)) {
     if (kept.every((k) => overlapRatio(k, p) < 0.6)) kept.push(p)
   }
   return kept.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))
