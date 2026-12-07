@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FaceBox } from '../engine/renderer'
 import { FaceEditor } from '../face/FaceEditor'
 import type { Face } from '../face/faces'
-import { formatTime } from '../lib/time'
+import { formatPrecise, formatTime } from '../lib/time'
 import { eyeBand, pixelate, type Coverage } from './mosaic'
 import { findFaceNear } from './snap'
-import { newTrackId, regionAt, setKeyframe, trackSpan, type Region, type Track } from './tracker'
+import { fullSpan, newTrackId, regionAt, setKeyframe, trackSpan, type Region, type Track } from './tracker'
 
 interface Props {
   file: File
@@ -38,6 +38,9 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
   const [duration, setDuration] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
+  // An automatically found person picked in the list, to trim or switch.
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [trimMsg, setTrimMsg] = useState('')
   const [snap, setSnap] = useState<'idle' | 'searching' | 'found' | 'head' | 'none'>('idle')
   // Latest tracks for async work that finishes after a re-render.
   const tracksRef = useRef(tracks)
@@ -49,6 +52,7 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
   const cw = Math.round(width * scale)
   const ch = Math.round(height * scale)
   const editing = tracks.find((t) => t.id === editingId) ?? null
+  const selected = tracks.find((t) => t.id === selectedId) ?? null
 
   useEffect(() => () => URL.revokeObjectURL(src), [src])
 
@@ -62,10 +66,12 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     const t = video.currentTime
     const covered: FaceBox[] = []
     const outlined: FaceBox[] = []
+    let highlight: FaceBox | null = null
     for (const track of tracks) {
       if (track.id === editingId) continue
       const r = regionAt(track, t)
       if (!r) continue
+      if (track.id === selectedId) highlight = r.face
       if (kept.has(track.id)) outlined.push(r.face)
       else covered.push(coverage === 'eyes' ? r.eyes : r.face)
     }
@@ -75,7 +81,13 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     ctx.strokeStyle = '#4cd964'
     for (const b of outlined) ctx.strokeRect(b.x * canvas.width, b.y * canvas.height, b.width * canvas.width, b.height * canvas.height)
     ctx.setLineDash([])
-  }, [tracks, kept, coverage, editingId])
+    if (highlight) {
+      ctx.lineWidth = 3
+      ctx.strokeStyle = '#ffd34d'
+      const b = highlight
+      ctx.strokeRect(b.x * canvas.width - 3, b.y * canvas.height - 3, b.width * canvas.width + 6, b.height * canvas.height + 6)
+    }
+  }, [tracks, kept, coverage, editingId, selectedId])
 
   // Redraw on every decoded frame while playing, and after seeks.
   useEffect(() => {
@@ -174,6 +186,26 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     setSnap(found.kind === 'face' ? 'found' : 'head')
   }
 
+  // Cut a person's covered time at the current moment.
+  const trimHere = (track: Track, side: 'start' | 'end') => {
+    const t = videoRef.current?.currentTime ?? time
+    const [start, end] = trackSpan(track)
+    if (side === 'end' && t <= start) return setTrimMsg('結束時間要在開始時間之後，請先把影片往後拖')
+    if (side === 'start' && t >= end) return setTrimMsg('開始時間要在結束時間之前，請先把影片往前拖')
+    setTrimMsg('')
+    onTracksChange(tracks.map((tr) => (tr.id !== track.id ? tr : side === 'end' ? { ...tr, trimEnd: t } : { ...tr, trimStart: t })))
+  }
+
+  const resetTrim = (track: Track) => {
+    setTrimMsg('')
+    onTracksChange(tracks.map((tr) => (tr.id === track.id ? { ...tr, trimStart: undefined, trimEnd: undefined } : tr)))
+  }
+
+  const select = (id: number | null) => {
+    setSelectedId(id)
+    setTrimMsg('')
+  }
+
   const removeTrack = (id: number) => {
     onTracksChange(tracks.filter((t) => t.id !== id))
     if (editingId === id) setEditingId(null)
@@ -257,15 +289,18 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
           <p className="status">
             {tracks.length} 張臉：{blurred} 個打碼、{tracks.length - blurred} 個保留
           </p>
-          <p className="muted small">點預覽畫面上的臉，或點下面的縮圖，切換打碼／保留。綠色虛線框 = 保留。</p>
+          <p className="muted small">點預覽畫面上的臉切換打碼／保留（綠色虛線框 = 保留）。點下面的縮圖可以調整這個人的時間。</p>
 
           <div className="people">
             {tracks.map((t) => {
               const [start, end] = trackSpan(t)
               const isKept = kept.has(t.id)
               return (
-                <div key={t.id} className={isKept ? 'person kept' : 'person'}>
-                  <button className="person-thumb" onClick={() => (t.source === 'manual' ? setEditingId(t.id) : toggleKept(t.id))}>
+                <div key={t.id} className={`person${isKept ? ' kept' : ''}${t.id === selectedId ? ' selected' : ''}`}>
+                  <button
+                    className="person-thumb"
+                    onClick={() => (t.source === 'manual' ? setEditingId(t.id) : select(t.id === selectedId ? null : t.id))}
+                  >
                     {t.thumb ? <img src={t.thumb} alt="" /> : <span className="manual-label">{t.source === 'manual' ? '手動' : '臉'}</span>}
                     <span className="person-state">{t.source === 'manual' ? '編輯' : isKept ? '保留' : '打碼'}</span>
                   </button>
@@ -276,6 +311,50 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
               )
             })}
           </div>
+
+          {selected && selected.source === 'auto' && (
+            <div className="edit-help">
+              <p className="small">
+                這個人：{formatPrecise(trackSpan(selected)[0])} – {formatPrecise(trackSpan(selected)[1])}
+                {(selected.trimStart !== undefined || selected.trimEnd !== undefined) && (
+                  <span className="muted">
+                    （原本 {formatPrecise(fullSpan(selected)[0])} – {formatPrecise(fullSpan(selected)[1])}）
+                  </span>
+                )}
+              </p>
+              <div className="batch-actions">
+                <button className="mark" onClick={() => seek(trackSpan(selected)[0])}>
+                  跳到開頭
+                </button>
+                <button className="mark" onClick={() => seek(trackSpan(selected)[1] - 0.05)}>
+                  跳到結尾
+                </button>
+              </div>
+              <p className="muted small">馬賽克太早出現或太晚消失？把影片停在正確的那一刻，再按：</p>
+              <div className="batch-actions">
+                <button className="save secondary" onClick={() => trimHere(selected, 'start')}>
+                  從這裡開始
+                </button>
+                <button className="save secondary" onClick={() => trimHere(selected, 'end')}>
+                  到這裡結束
+                </button>
+              </div>
+              {trimMsg && <p className="error small">{trimMsg}</p>}
+              <div className="batch-actions">
+                <button className="save" onClick={() => toggleKept(selected.id)}>
+                  {kept.has(selected.id) ? '改成打碼' : '改成保留'}
+                </button>
+                {(selected.trimStart !== undefined || selected.trimEnd !== undefined) && (
+                  <button className="mark" onClick={() => resetTrim(selected)}>
+                    還原時間
+                  </button>
+                )}
+                <button className="mark" onClick={() => select(null)}>
+                  關閉
+                </button>
+              </div>
+            </div>
+          )}
 
           <button className="save secondary" onClick={addManual}>
             ＋ 補一個漏掉的臉
