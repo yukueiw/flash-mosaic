@@ -38,7 +38,7 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
   const [duration, setDuration] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
-  const [snap, setSnap] = useState<'idle' | 'searching' | 'found' | 'none'>('idle')
+  const [snap, setSnap] = useState<'idle' | 'searching' | 'found' | 'head' | 'none'>('idle')
   // Latest tracks for async work that finishes after a re-render.
   const tracksRef = useRef(tracks)
   useEffect(() => {
@@ -167,11 +167,11 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     setSnap('searching')
     const found = await findFaceNear(video, drawn)
     if (!found) return setSnap('none')
-    const face = { x: found.x, y: found.y, width: found.width, height: found.height }
-    onTracksChange(
-      tracksRef.current.map((tr) => (tr.id === id ? setKeyframe(tr, t, { face, eyes: eyeBand(found, width, height) }) : tr)),
-    )
-    setSnap('found')
+    const f = found.face
+    const face = { x: f.x, y: f.y, width: f.width, height: f.height }
+    const eyes = eyeBand(f, width, height, found.kind)
+    onTracksChange(tracksRef.current.map((tr) => (tr.id === id ? setKeyframe(tr, t, { face, eyes }) : tr)))
+    setSnap(found.kind === 'face' ? 'found' : 'head')
   }
 
   const removeTrack = (id: number) => {
@@ -233,9 +233,10 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
             拖曳方框蓋住漏掉的臉。讓影片走到別的時間點再移動方框，馬賽克會在兩個位置之間跟著移動。
           </p>
           {snap !== 'idle' && (
-            <p className={snap === 'found' ? 'small ok' : 'muted small'}>
+            <p className={snap === 'found' || snap === 'head' ? 'small ok' : 'muted small'}>
               {snap === 'searching' && '正在方框附近找臉…'}
               {snap === 'found' && '找到臉了，方框已對準，眼睛位置也會跟著對準'}
+              {snap === 'head' && '找到人了，方框已對準頭部（側臉或太遠，眼睛位置用估計的）'}
               {snap === 'none' && '附近沒找到臉，會照你畫的範圍遮（眼睛位置用估計的）'}
             </p>
           )}

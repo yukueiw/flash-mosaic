@@ -1,0 +1,113 @@
+import { ObjectDetector } from '@mediapipe/tasks-vision'
+import type { FaceBox } from '../engine/renderer'
+import { getFileset, overlapRatio, type DetectedFace } from './detector'
+
+// Finds whole people, which works for side views, backs of heads and people
+// too far away for a face model. The head is then estimated from the body.
+const MODEL_PATH = '/models/efficientdet_lite0.tflite'
+const MIN_SCORE = 0.4
+
+let detectorPromise: Promise<ObjectDetector | null> | null = null
+
+function getDetector(): Promise<ObjectDetector | null> {
+  detectorPromise ??= (async () => {
+    try {
+      return await ObjectDetector.createFromOptions(await getFileset(), {
+        baseOptions: { modelAssetPath: MODEL_PATH },
+        runningMode: 'IMAGE',
+        scoreThreshold: MIN_SCORE,
+        categoryAllowlist: ['person'],
+        maxResults: 30,
+      })
+    } catch (err) {
+      console.warn('Person detection unavailable:', err)
+      return null
+    }
+  })()
+  return detectorPromise
+}
+
+const crop = document.createElement('canvas')
+
+/**
+ * People in the image, as boxes in 0..1 coords; [] when the model is missing.
+ * Landscape frames are also scanned as two overlapping halves, so people far
+ * away are big enough for the model.
+ */
+export async function detectPeople(image: CanvasImageSource & TexImageSource, width: number, height: number): Promise<FaceBox[]> {
+  const detector = await getDetector()
+  if (!detector) return []
+
+  const found: (FaceBox & { score: number })[] = []
+  const collect = (source: TexImageSource, sx: number, sw: number, cw: number) => {
+    for (const d of detector.detect(source).detections) {
+      const b = d.boundingBox
+      if (!b) continue
+      found.push({
+        x: (sx + (b.originX * sw) / cw) / width,
+        // Halves keep the full height, so y needs no mapping.
+        y: b.originY / height,
+        width: (b.width * sw) / cw / width,
+        height: b.height / height,
+        score: d.categories[0]?.score ?? 0,
+      })
+    }
+  }
+
+  collect(image, 0, width, width)
+  if (width > height * 1.2) {
+    const half = width * 0.6
+    crop.width = Math.round(half)
+    crop.height = height
+    const ctx = crop.getContext('2d')!
+    for (const sx of [0, width - half]) {
+      ctx.drawImage(image, sx, 0, half, height, 0, 0, crop.width, crop.height)
+      collect(crop, sx, half, crop.width)
+    }
+  }
+
+  const kept: (FaceBox & { score: number })[] = []
+  for (const p of found.sort((a, b) => b.score - a.score)) {
+    if (kept.every((k) => overlapRatio(k, p) < 0.6)) kept.push(p)
+  }
+  return kept.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))
+}
+
+/**
+ * Where the head probably is in a person box. Standing people are about 7
+ * heads tall; a box that is not much taller than wide is a close-up of head
+ * and shoulders, where the head takes up the top part.
+ */
+export function headFromPerson(p: FaceBox, width: number, height: number): FaceBox {
+  const pw = p.width * width
+  const ph = p.height * height
+  const tallness = ph / pw
+  // 0 for a head-and-shoulders crop, 1 for a full standing body.
+  const k = Math.min(1, Math.max(0, (tallness - 1.2) / (2.2 - 1.2)))
+  const headH = ph * (0.45 + (0.16 - 0.45) * k)
+  // Heads with hair are about as wide as tall; erring wide is the safer mistake.
+  const headW = Math.min(pw * 0.95, headH * 1.0)
+  const cx = (p.x + p.width / 2) * width
+  const top = p.y * height + ph * 0.01
+  return { x: (cx - headW / 2) / width, y: top / height, width: headW / width, height: headH / height }
+}
+
+/** True when a found face already sits in the top part of this person. */
+export function personHasFace(p: FaceBox, faces: FaceBox[]): boolean {
+  return faces.some((f) => {
+    const cx = f.x + f.width / 2
+    const cy = f.y + f.height / 2
+    return cx >= p.x && cx <= p.x + p.width && cy >= p.y && cy <= p.y + p.height * 0.45
+  })
+}
+
+/** Heads of people whose face the face model did not find. */
+export async function findHeadsWithoutFaces(
+  image: CanvasImageSource & TexImageSource,
+  width: number,
+  height: number,
+  faces: DetectedFace[],
+): Promise<FaceBox[]> {
+  const people = await detectPeople(image, width, height)
+  return people.filter((p) => !personHasFace(p, faces)).map((p) => headFromPerson(p, width, height))
+}

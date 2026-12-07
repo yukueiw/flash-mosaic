@@ -1,5 +1,7 @@
 import type { FaceBox } from '../engine/renderer'
 import { detectFaces, type DetectedFace, type Point } from '../face/detector'
+import { detectPeople, headFromPerson } from '../face/people'
+import type { RegionKind } from './mosaic'
 
 // Look in an area this many times the drawn box, then zoom it up so a small
 // or distant face is big enough for the model.
@@ -8,16 +10,22 @@ const CROP_EDGE = 512
 
 const crop = document.createElement('canvas')
 
+export interface Snapped {
+  face: DetectedFace
+  kind: RegionKind
+}
+
 /**
- * Looks for a face around a box the user drew on the current video frame.
- * Returns the face (with eye positions when found) in 0..1 frame coords, or
- * null when there is none, e.g. a hat or a hand hides it.
+ * Looks for a face around a box the user drew on the current video frame:
+ * first with the long-range face model, then for a person whose head is in
+ * the box (side views, far away). Returns it in 0..1 frame coords, or null.
  */
 export async function findFaceNear(
   video: HTMLVideoElement,
   box: FaceBox,
-  detect: typeof detectFaces = detectFaces,
-): Promise<DetectedFace | null> {
+  detect: typeof detectFaces = (img, w, h, grids) => detectFaces(img, w, h, grids, 'full'),
+  people: typeof detectPeople = detectPeople,
+): Promise<Snapped | null> {
   const W = video.videoWidth
   const H = video.videoHeight
   if (!W || !H) return null
@@ -36,11 +44,14 @@ export async function findFaceNear(
   crop.height = Math.round(sh * k)
   crop.getContext('2d')!.drawImage(video, sx, sy, sw, sh, 0, 0, crop.width, crop.height)
 
-  // The crop is already zoomed in, so no extra tiles are needed.
-  const found = await detect(crop, crop.width, crop.height, [])
-  if (!found?.length) return null
-
   const toFrame = (p: Point): Point => ({ x: (sx + p.x * sw) / W, y: (sy + p.y * sh) / H })
+  const toFrameBox = (f: FaceBox): FaceBox => {
+    const tl = toFrame({ x: f.x, y: f.y })
+    return { x: tl.x, y: tl.y, width: (f.width * sw) / W, height: (f.height * sh) / H }
+  }
+
+  // The crop is already zoomed in, so no extra tiles are needed.
+  const found = (await detect(crop, crop.width, crop.height, [])) ?? []
   const faces = found.map((f) => {
     const tl = toFrame({ x: f.x, y: f.y })
     return {
@@ -52,16 +63,24 @@ export async function findFaceNear(
     }
   })
 
-  // The face whose center is closest to the middle of the drawn box, if it is
-  // reasonably close (within the box, with some slack).
+  const face = closest(box, faces)
+  if (face) return { face, kind: 'face' }
+
+  const heads = (await people(crop, crop.width, crop.height)).map((p) =>
+    toFrameBox(headFromPerson(p, crop.width, crop.height)),
+  )
+  const head = closest(box, heads)
+  return head ? { face: head, kind: 'head' } : null
+}
+
+/** The box whose center is closest to the middle of `box`, within about a box size. */
+function closest<T extends FaceBox>(box: FaceBox, candidates: T[]): T | null {
   const bx = box.x + box.width / 2
   const by = box.y + box.height / 2
-  let best: DetectedFace | null = null
+  let best: T | null = null
   let bestDist = Infinity
-  for (const f of faces) {
-    const dx = (f.x + f.width / 2 - bx) / box.width
-    const dy = (f.y + f.height / 2 - by) / box.height
-    const d = Math.hypot(dx, dy)
+  for (const f of candidates) {
+    const d = Math.hypot((f.x + f.width / 2 - bx) / box.width, (f.y + f.height / 2 - by) / box.height)
     if (d < 1 && d < bestDist) {
       best = f
       bestDist = d

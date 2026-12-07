@@ -3,6 +3,9 @@ import type { DetectedFace } from '../face/detector'
 
 export type Coverage = 'eyes' | 'face'
 
+/** A face box from the face model, or a head estimated from a person's body. */
+export type RegionKind = 'face' | 'head'
+
 // Whole-face mode: a little beyond the detector's tight box.
 const FACE_PAD = 0.15
 // Blocks across the covered area. Fewer = harder to recognise. The eye band
@@ -17,7 +20,7 @@ const smallCtx = small.getContext('2d')!
  * A band across both eyes, in 0..1 coords. Uses the eye positions when the
  * model gives them (follows head tilt), otherwise the usual spot in the box.
  */
-export function eyeBand(face: DetectedFace, width: number, height: number): FaceBox {
+export function eyeBand(face: DetectedFace, width: number, height: number, kind: RegionKind = 'face'): FaceBox {
   const fw = face.width * width
   const fh = face.height * height
   let cx: number, cy: number, w: number, h: number
@@ -29,6 +32,13 @@ export function eyeBand(face: DetectedFace, width: number, height: number): Face
     cy = (ay + by) / 2
     w = Math.max(dist * 2.1, fw * 0.8) + Math.abs(ax - bx) * 0.1
     h = Math.max(dist * 0.9, fh * 0.26) + Math.abs(ay - by)
+  } else if (kind === 'head') {
+    // A head estimated from the body includes hair and is less certain: a
+    // taller band around the middle.
+    cx = (face.x + face.width / 2) * width
+    cy = (face.y + face.height * 0.5) * height
+    w = fw * 0.95
+    h = fh * 0.42
   } else {
     cx = (face.x + face.width / 2) * width
     cy = (face.y + face.height * 0.38) * height

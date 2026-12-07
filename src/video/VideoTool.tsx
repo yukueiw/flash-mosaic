@@ -198,7 +198,7 @@ export function VideoTool() {
             <progress max={1} value={stage.progress} />
             <p className="muted small">
               {stage.name === 'analyzing'
-                ? '逐格找出影片裡的臉，找完可以選擇要打碼誰'
+                ? '逐格找出影片裡的臉和人（側臉、背影、遠處的人也會找），找完可以選擇要打碼誰'
                 : `替 ${blurred} 張臉打上馬賽克（${COVERAGE_LABEL[coverage]}・${QUALITY[quality].label}）`}
             </p>
             <p className="muted small">處理期間請不要切換 App 或鎖定螢幕</p>

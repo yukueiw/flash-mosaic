@@ -11,6 +11,7 @@ import {
 } from 'mediabunny'
 import type { FaceBox } from '../engine/renderer'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
+import { findHeadsWithoutFaces } from '../face/people'
 import { eyeBand, pixelate, type Coverage } from './mosaic'
 import { canEncode, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { regionAt, relink, Tracker, type Track } from './tracker'
@@ -107,9 +108,14 @@ export async function analyze(
         if (sample.timestamp < nextTime) continue
         nextTime = sample.timestamp + ANALYSIS_STEP
         sample.draw(ctx, 0, 0, canvas.width, canvas.height)
-        const faces = await detectFaces(canvas, canvas.width, canvas.height, VIDEO_GRIDS)
+        const faces = await detectFaces(canvas, canvas.width, canvas.height, VIDEO_GRIDS, 'full')
         if (faces === null) throw new VideoError('人臉偵測無法使用，請重新整理後再試')
-        const regions = faces.map((f) => ({ face: f, eyes: eyeBand(f, canvas.width, canvas.height) }))
+        // People seen from the side, from behind or far away: cover their head.
+        const heads = await findHeadsWithoutFaces(canvas, canvas.width, canvas.height, faces)
+        const regions = [
+          ...faces.map((f) => ({ face: f, eyes: eyeBand(f, canvas.width, canvas.height) })),
+          ...heads.map((h) => ({ face: h, eyes: eyeBand(h, canvas.width, canvas.height, 'head') })),
+        ]
         tracker.add(sample.timestamp, regions).forEach((t, i) => {
           const f = regions[i].face
           const area = f.width * f.height
