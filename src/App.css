@@ -481,3 +481,11 @@ footer {
 .ok {
   color: #4cd964;
 }
+
+.chip:disabled {
+  opacity: 0.4;
+}
+
+.quality .coverage {
+  margin-top: 8px;
+}

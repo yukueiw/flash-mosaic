@@ -6,17 +6,17 @@ import {
   Input,
   Mp4OutputFormat,
   Output,
-  QUALITY_HIGH,
+  Quality,
   VideoSampleSink,
 } from 'mediabunny'
 import type { FaceBox } from '../engine/renderer'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
 import { eyeBand, pixelate, type Coverage } from './mosaic'
+import { canEncode, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { regionAt, relink, Tracker, type Track } from './tracker'
 
-export const MAX_SECONDS = 180
-// Output is capped at 1080p so phones can keep up.
-const MAX_OUTPUT_EDGE = 1920
+/** The longest any preset allows; checked before analysing. */
+export const MAX_SECONDS = Math.max(...Object.values(QUALITY).map((q) => q.maxSeconds))
 // The detector only needs a small picture; big frames just cost time.
 const ANALYSIS_EDGE = 1280
 // Look for faces this often; tracks fill in the frames between.
@@ -26,6 +26,11 @@ export interface VideoInfo {
   duration: number
   width: number
   height: number
+  fps: number
+  /** Video bits per second of the source, 0 if unknown. */
+  bitrate: number
+  /** iPhone videos are HDR by default; the output is always SDR. */
+  hdr: boolean
 }
 
 export class VideoError extends Error {}
@@ -37,7 +42,16 @@ export async function readInfo(file: File): Promise<VideoInfo> {
     if (!track) throw new VideoError('這個檔案裡沒有影片')
     if (!(await track.canDecode())) throw new VideoError('這個瀏覽器無法讀取這種影片格式')
     const duration = await input.computeDuration()
-    return { duration, width: track.displayWidth, height: track.displayHeight }
+    const stats = await track.computePacketStats(120)
+    const hdr = await track.hasHighDynamicRange().catch(() => false)
+    return {
+      duration,
+      width: track.displayWidth,
+      height: track.displayHeight,
+      fps: stats.averagePacketRate || 30,
+      bitrate: stats.averageBitrate || 0,
+      hdr,
+    }
   } finally {
     input.dispose()
   }
@@ -118,8 +132,10 @@ export async function analyze(
 /** Pass 2: re-encode with every face in `tracks` pixelated; audio is copied as is. */
 export async function exportVideo(
   file: File,
+  info: VideoInfo,
   tracks: Track[],
   coverage: Coverage,
+  quality: OutputQuality,
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
 ): Promise<Blob> {
@@ -129,7 +145,18 @@ export async function exportVideo(
   const videoTrack = await input.getPrimaryVideoTrack()
   if (!videoTrack) throw new VideoError('這個檔案裡沒有影片')
 
-  const canvas = fitCanvas(videoTrack.displayWidth, videoTrack.displayHeight, MAX_OUTPUT_EDGE)
+  let preset = QUALITY[quality]
+  let size = outputSize(info.width, info.height, preset)
+  let bitrate = outputBitrate(size.width, size.height, info.fps, info.bitrate, preset)
+  // Some browsers cannot encode 4K H.264; fall back to the standard preset.
+  if (quality === 'high' && !(await canEncode(size.width, size.height, bitrate))) {
+    preset = QUALITY.standard
+    size = outputSize(info.width, info.height, preset)
+    bitrate = outputBitrate(size.width, size.height, info.fps, info.bitrate, preset)
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = size.width
+  canvas.height = size.height
   const ctx = canvas.getContext('2d')!
 
   const conversion = await Conversion.init({
@@ -138,7 +165,7 @@ export async function exportVideo(
     tracks: 'primary',
     video: {
       codec: 'avc',
-      quality: QUALITY_HIGH,
+      quality: new Quality({ bitrate }),
       forceTranscode: true,
       allowTransformationMetadata: false,
       processedWidth: canvas.width,
