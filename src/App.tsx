@@ -4,12 +4,19 @@ import { detectFaces } from './face/detector'
 import { FaceEditor } from './face/FaceEditor'
 import { newFaceId, type Face } from './face/faces'
 import { FILTERS, resolveParams } from './filters'
+import { BATCH_LIMIT, runBatch, type BatchResult } from './lib/batch'
+import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from './lib/image'
 import './App.css'
 
-// Phones run out of memory on very large textures; 4096 keeps a 12 MP photo whole.
-const MAX_EDGE = 4096
-
 type Detection = 'idle' | 'detecting' | 'done' | 'off'
+
+interface Batch {
+  total: number
+  done: number
+  skipped: number
+  look: string
+  result?: BatchResult
+}
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -26,6 +33,16 @@ export default function App() {
   const [aspect, setAspect] = useState(1)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [batch, setBatch] = useState<Batch | null>(null)
+  const [toast, setToast] = useState(false)
+  const toastTimer = useRef(0)
+
+  const showDone = (ok: boolean) => {
+    if (!ok) return
+    clearTimeout(toastTimer.current)
+    setToast(true)
+    toastTimer.current = window.setTimeout(() => setToast(false), 2000)
+  }
 
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0]
 
@@ -52,19 +69,8 @@ export default function App() {
     const renderer = getRenderer()
     if (!renderer) return
     try {
-      let bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
-      const limit = Math.min(MAX_EDGE, renderer.maxSize)
-      const scale = Math.min(1, limit / Math.max(bitmap.width, bitmap.height))
-      if (scale < 1) {
-        const resized = await createImageBitmap(bitmap, {
-          resizeWidth: Math.round(bitmap.width * scale),
-          resizeHeight: Math.round(bitmap.height * scale),
-          resizeQuality: 'high',
-        })
-        bitmap.close()
-        bitmap = resized
-      }
-      fileNameRef.current = file.name.replace(/\.[^.]+$/, '') || 'photo'
+      const bitmap = await loadBitmap(file, Math.min(MAX_EDGE, renderer.maxSize))
+      fileNameRef.current = baseName(file)
       renderer.setImage(bitmap, bitmap.width, bitmap.height)
       setAspect(bitmap.width / bitmap.height)
       setFaces([])
@@ -100,20 +106,26 @@ export default function App() {
       renderer.render(resolveParams(filter), strength / 100)
       const blob = await renderer.toBlob()
       const name = `${fileNameRef.current}_${filter.id}.jpg`
-      const file = new File([blob], name, { type: 'image/jpeg' })
-      // On phones the share sheet is the way to "Save Image" to Photos.
-      if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file] }).catch(() => {})
-      } else {
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = name
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(url), 1000)
-      }
+      showDone(await deliverFiles([new File([blob], name, { type: 'image/jpeg' })]))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const startBatch = async (list: FileList) => {
+    const picked = Array.from(list)
+    const inputs = picked.slice(0, BATCH_LIMIT)
+    const params = resolveParams(filter)
+    setBatch({ total: inputs.length, done: 0, skipped: picked.length - inputs.length, look: `${filter.name} ${strength}%` })
+    try {
+      const result = await runBatch(inputs, params, strength / 100, filter.id, (done) =>
+        setBatch((b) => b && { ...b, done }),
+      )
+      setBatch((b) => b && { ...b, result })
+    } catch (e) {
+      console.error(e)
+      setBatch(null)
+      setError('批次處理失敗，請少選幾張再試一次')
     }
   }
 
@@ -211,10 +223,64 @@ export default function App() {
             <span className="num">{strength}%</span>
           </label>
 
-          <button className="save" onClick={save} disabled={saving}>
+          <button className="save" onClick={save} disabled={saving || !!batch}>
             {saving ? '處理中…' : '儲存照片'}
           </button>
+
+          {!batch && (
+            <label className="batch-pick">
+              用同樣效果處理多張照片（最多 {BATCH_LIMIT} 張）
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files?.length) startBatch(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+            </label>
+          )}
+
+          {batch && (
+            <div className="batch">
+              {!batch.result ? (
+                <>
+                  <p>
+                    處理中 {batch.done} / {batch.total}
+                  </p>
+                  <progress max={batch.total} value={batch.done} />
+                </>
+              ) : (
+                <>
+                  <p>
+                    完成 {batch.result.files.length} 張，效果：{batch.look}
+                  </p>
+                  {batch.skipped > 0 && <p className="muted small">一次最多 {BATCH_LIMIT} 張，另外 {batch.skipped} 張沒有處理</p>}
+                  {batch.result.failed.length > 0 && (
+                    <p className="error small">打不開：{batch.result.failed.join('、')}</p>
+                  )}
+                  <p className="muted small">批次處理只用自動找到的臉，手動標記只套用在上面這張</p>
+                  <div className="batch-actions">
+                    <button className="save" disabled={!batch.result.files.length} onClick={async () => showDone(await deliverFiles(batch.result!.files))}>
+                      儲存 {batch.result.files.length} 張照片
+                    </button>
+                    <button className="mark" onClick={() => setBatch(null)}>
+                      關閉
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </>
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          完成 ✓
+        </div>
       )}
 
       <footer className="muted small">照片只在你的裝置上處理，不會上傳到任何地方。</footer>
