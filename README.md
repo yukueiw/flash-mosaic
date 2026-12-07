@@ -12,8 +12,8 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 | Milestone | What | Status |
 | --- | --- | --- |
 | M1 | Flash filter MVP: one photo, presets, strength, compare, export | Done |
-| M2 | Filter full version: manual faces, small-face detection, batch, deploy | In progress |
-| M3 | Video face detection + mosaic everyone | Planned |
+| M2 | Filter full version: manual faces, small-face detection, batch, deploy | Done |
+| M3 | Video face detection + mosaic everyone | In progress |
 | M4 | Pick who to keep + manual fixes | Planned |
 | M5 | Face matching (optional) | Later |
 
@@ -22,6 +22,7 @@ Project scope document: [修圖與影片隱私工具：專案範圍文件](https
 - Vite + React + TypeScript
 - WebGL for the filter effects
 - MediaPipe Face Detector (files self-hosted in `public/`, no CDN at runtime)
+- Mediabunny for reading and writing video with WebCodecs (MPL-2.0, used unmodified)
 - Vercel for hosting (auto-deploys from GitHub)
 
 ## Run locally

@@ -8,7 +8,9 @@ const MODEL_PATH = '/models/blaze_face_short_range.tflite'
 
 // The model looks at a small thumbnail of whatever it is given, so faces far
 // from the camera vanish. Also scanning overlapping tiles makes them bigger.
-const TILE_GRIDS = [2, 3]
+/** Photos: 2x2 and 3x3. Video uses only 2x2 to stay fast enough. */
+export const PHOTO_GRIDS = [2, 3]
+export const VIDEO_GRIDS = [2]
 const TILE_OVERLAP = 1.5
 const TILE_MAX_EDGE = 1024
 
@@ -53,7 +55,12 @@ function mergeDuplicates(found: Scored[]): FaceBox[] {
 }
 
 /** Returns face boxes in 0..1 coordinates, or null if detection is unavailable. */
-export async function detectFaces(image: ImageBitmap, width: number, height: number): Promise<FaceBox[] | null> {
+export async function detectFaces(
+  image: CanvasImageSource & TexImageSource,
+  width: number,
+  height: number,
+  grids: number[] = PHOTO_GRIDS,
+): Promise<FaceBox[] | null> {
   const detector = await getDetector()
   if (!detector) return null
 
@@ -76,7 +83,7 @@ export async function detectFaces(image: ImageBitmap, width: number, height: num
 
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')!
-  for (const n of TILE_GRIDS) {
+  for (const n of grids) {
     const tw = Math.min(width, (width / n) * TILE_OVERLAP)
     const th = Math.min(height, (height / n) * TILE_OVERLAP)
     const scale = Math.min(1, TILE_MAX_EDGE / Math.max(tw, th))
@@ -90,9 +97,9 @@ export async function detectFaces(image: ImageBitmap, width: number, height: num
         collect(canvas, sx, sy, tw, th, canvas.width, canvas.height)
       }
     }
-    // Let the page breathe between grids so the spinner keeps moving.
-    await new Promise((r) => setTimeout(r, 0))
   }
+  // Let the page breathe so progress keeps moving.
+  await new Promise((r) => setTimeout(r, 0))
 
   return mergeDuplicates(found)
 }
