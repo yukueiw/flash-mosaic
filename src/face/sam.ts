@@ -123,6 +123,7 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
       ['box', corners],
       ['box-others', [...corners, ...exc]],
       ['box-face-others', [...corners, ...inc, ...exc]],
+      ['box-face', [...corners, ...inc]],
     ]
     const tried = new Set<string>()
     const boxArea = Math.max(1, (b.x2 - b.x1) * (b.y2 - b.y1))
@@ -154,8 +155,10 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
       // person instead (boxes of people close together overlap).
       const grabbed = prompt.exclude.filter((p) => made.covers(p.x, p.y)).length
       // People fill about half their box or more; below that, rank down in proportion.
-      const rank = score * Math.min(1, fill / 0.5) * 0.4 ** grabbed
-      notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%${grabbed ? ` ✗${grabbed}` : ''}`)
+      // A mask that misses the point given on this person is about someone else.
+      const missed = prompt.include.filter((p) => !made.covers(p.x, p.y)).length
+      const rank = score * Math.min(1, fill / 0.5) * 0.4 ** grabbed * 0.3 ** missed
+      notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%${grabbed ? ` ×${grabbed}` : ''}${missed ? ' missed' : ''}`)
       if (!best || rank > best.rank) best = { name, mask: made.canvas, score, fill, rank }
     }
     log(`  sam: encode ${Math.round(encodedAt - started)} ms, ${notes.join(', ')} → ${best?.name ?? 'none'}`)
@@ -231,4 +234,84 @@ function smooth(src: Float32Array, w: number, h: number, r: number): Float32Arra
     }
   }
   return out
+}
+
+// The whole photo's encoding, kept for taps on the same photo.
+const wholeCache = new WeakMap<HTMLCanvasElement, { embeddings: ort.Tensor; scale: number; w: number; h: number }>()
+
+/**
+ * Where the person under a tap is: the box (0..1 image coords) around the
+ * part of SAM's mask that touches the tap; null if nothing is there.
+ * Rough on purpose: the box is then outlined properly from a close crop.
+ */
+export async function samPersonAt(
+  image: HTMLCanvasElement,
+  x: number,
+  y: number,
+  log: (line: string) => void,
+): Promise<{ x: number; y: number; width: number; height: number } | null> {
+  const sam = await getSam(log)
+  if (!sam) return null
+  try {
+    let whole = wholeCache.get(image)
+    if (!whole) {
+      const { tensor, scale } = toInput(image, sam)
+      const encoded = await sam.encoder.run({ [sam.encoder.inputNames[0]]: tensor })
+      whole = {
+        embeddings: encoded[sam.encoder.outputNames[0]],
+        scale,
+        w: Math.round(image.width * scale),
+        h: Math.round(image.height * scale),
+      }
+      wholeCache.set(image, whole)
+    }
+    const { w, h, scale } = whole
+    const out = await sam.decoder.run({
+      image_embeddings: whole.embeddings,
+      // One point on the person, plus SAM's "no box" padding point.
+      point_coords: new ort.Tensor('float32', Float32Array.from([x * image.width * scale, y * image.height * scale, 0, 0]), [1, 2, 2]),
+      point_labels: new ort.Tensor('float32', Float32Array.from([1, -1]), [1, 2]),
+      mask_input: new ort.Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]),
+      has_mask_input: new ort.Tensor('float32', new Float32Array([0]), [1]),
+      orig_im_size: new ort.Tensor('float32', new Float32Array([h, w]), [2]),
+    })
+    const mw = out.masks.dims[3]
+    const mh = out.masks.dims[2]
+    const logits = smooth(out.masks.data as Float32Array, mw, mh, 2)
+    // Only the patch connected to the tap, so a stray blob elsewhere does not stretch the box.
+    const sx = Math.min(mw - 1, Math.max(0, Math.round(x * mw)))
+    const sy = Math.min(mh - 1, Math.max(0, Math.round(y * mh)))
+    if (logits[sy * mw + sx] <= 0) {
+      log(`tap at ${Math.round(x * 100)}%,${Math.round(y * 100)}%: nothing there`)
+      return null
+    }
+    const seen = new Uint8Array(mw * mh)
+    const stack = [sy * mw + sx]
+    seen[stack[0]] = 1
+    let x1 = sx
+    let x2 = sx
+    let y1 = sy
+    let y2 = sy
+    while (stack.length > 0) {
+      const i = stack.pop()!
+      const px = i % mw
+      const py = (i - px) / mw
+      if (px < x1) x1 = px
+      if (px > x2) x2 = px
+      if (py < y1) y1 = py
+      if (py > y2) y2 = py
+      for (const j of [px > 0 ? i - 1 : -1, px < mw - 1 ? i + 1 : -1, py > 0 ? i - mw : -1, py < mh - 1 ? i + mw : -1]) {
+        if (j >= 0 && !seen[j] && logits[j] > 0) {
+          seen[j] = 1
+          stack.push(j)
+        }
+      }
+    }
+    const box = { x: x1 / mw, y: y1 / mh, width: (x2 - x1 + 1) / mw, height: (y2 - y1 + 1) / mh }
+    log(`tap at ${Math.round(x * 100)}%,${Math.round(y * 100)}%: found ${Math.round(box.width * 100)}×${Math.round(box.height * 100)}%`)
+    return box
+  } catch (err) {
+    log(`tap failed (${String(err).slice(0, 160)})`)
+    return null
+  }
 }

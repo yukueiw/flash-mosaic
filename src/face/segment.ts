@@ -5,7 +5,7 @@ const POSITIVE = 1 as BrushMode
 const NEGATIVE = 2 as BrushMode
 import type { FaceBox } from '../engine/renderer'
 import { getFileset } from './detector'
-import { samOutline } from './sam'
+import { samOutline, samPersonAt } from './sam'
 
 // MagicTouch v2 (Google MediaPipe, Apache-2.0): given strokes saying "this"
 // and "not this", it cuts out one object. We stroke down the middle of the
@@ -75,6 +75,13 @@ const prompt = (body: FaceBox, face: FaceBox | null) => (face ? neck(face) : mid
 // One outline at a time: the crop canvas and the models are shared.
 let queue: Promise<unknown> = Promise.resolve()
 
+/** The box of the person under a tap (0..1 coords), or null; runs in the same queue as outlines. */
+export function findPersonAt(image: HTMLCanvasElement, x: number, y: number): Promise<FaceBox | null> {
+  const run = queue.then(() => samPersonAt(image, x, y, log))
+  queue = run.catch(() => undefined)
+  return run
+}
+
 export function outlinePerson(...args: Parameters<typeof outlineOne>): Promise<Outline> {
   const run = queue.then(() => outlineOne(...args))
   queue = run.catch(() => undefined)
@@ -87,7 +94,9 @@ async function outlineOne(
   height: number,
   box: FaceBox,
   face: FaceBox | null,
-  others: { body: FaceBox; face: FaceBox | null }[] = [],
+  others: { body: FaceBox; face: FaceBox | null; tap?: { x: number; y: number } }[] = [],
+  /** Where the user tapped this person, if they were added by hand (0..1 image coords). */
+  tap: { x: number; y: number } | null = null,
 ): Promise<Outline> {
   // The people model sometimes boxes only the head and shoulders of someone
   // standing in a crowd. With a seen face, make room for a whole body below it.
@@ -126,8 +135,10 @@ async function outlineOne(
     crop,
     {
       box: { x1: tl.x, y1: tl.y, x2: br.x, y2: br.y },
-      include: face ? [px(toCrop({ x: face.x + face.width / 2, y: face.y + face.height / 2 }))].filter((p) => p.x >= 0 && p.y >= 0 && p.x <= cw && p.y <= ch) : [],
-      exclude: others.flatMap((o) => prompt(o.body, o.face).map(toCrop).filter(inside).map(px)),
+      include: (tap ? [tap] : face ? [{ x: face.x + face.width / 2, y: face.y + face.height / 2 }] : [])
+        .map((p) => px(toCrop(p)))
+        .filter((p) => p.x >= 0 && p.y >= 0 && p.x <= cw && p.y <= ch),
+      exclude: others.flatMap((o) => (o.tap ? [o.tap] : prompt(o.body, o.face)).map(toCrop).filter(inside).map(px)),
     },
     log,
   )

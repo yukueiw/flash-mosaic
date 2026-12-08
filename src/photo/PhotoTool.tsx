@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlashRenderer, type FaceBox } from '../engine/renderer'
 import { detectFaces, type DetectedFace } from '../face/detector'
 import { detectPeople } from '../face/people'
-import { outlineLog, outlinePerson, type Outline } from '../face/segment'
+import { findPersonAt, outlineLog, outlinePerson, type Outline } from '../face/segment'
 import { FaceEditor } from '../face/FaceEditor'
 import { newFaceId, type Face } from '../face/faces'
 import { FILTERS, resolveParams } from '../filters'
@@ -10,7 +10,7 @@ import { BATCH_LIMIT, runBatch, type BatchResult } from '../lib/batch'
 import { readCaptureDate, withCaptureDate, type CaptureDate } from '../lib/exif'
 import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
-import { applyMask, buildTargets, mainSubject, MASK_STYLES, targetAt, type MaskStyle, type MaskTarget } from './masks'
+import { applyMask, buildTargets, mainSubject, MASK_STYLES, outlineAt, PASTELS, targetAt, type MaskStyle, type MaskTarget } from './masks'
 
 // A press shorter than this is a tap (switch a person); longer shows the original.
 const HOLD_MS = 220
@@ -54,6 +54,9 @@ export function PhotoTool() {
   const [targets, setTargets] = useState<MaskTarget[]>([])
   const [kept, setKept] = useState<Set<number>>(new Set())
   const [outlines, setOutlines] = useState<Map<number, Outline>>(new Map())
+  // Looking for the person under a tap, and whether the last tap found no one.
+  const [adding, setAdding] = useState(false)
+  const [addMiss, setAddMiss] = useState(false)
   const masking = maskStyle !== 'none' && targets.length > 0
   // Still working out someone's outline for the silhouette style.
   const outlining = maskStyle === 'silhouette' && targets.some((t) => !outlines.has(t.id))
@@ -119,9 +122,9 @@ export function PhotoTool() {
         if (cancelled) return
         if (outlinesRef.current.has(t.id)) continue
         const faceOf = (o: MaskTarget) => (o.guessed ? null : o.face)
-        const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o) }))
+        const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o), tap: o.tap }))
         outlineLog.push(`#${t.id}${t.guessed ? ' (no face seen)' : ''}:`)
-        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others)
+        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.tap ?? null)
         if (cancelled) return
         outlinesRef.current = new Map(outlinesRef.current).set(t.id, outline)
         setOutlines(outlinesRef.current)
@@ -233,6 +236,52 @@ export function PhotoTool() {
     setOutlines(nextOutlines)
   }
 
+  const cyclePerson = (t: MaskTarget) => {
+    if (!kept.has(t.id)) {
+      setKept(new Set(kept).add(t.id))
+      outlineLog.push(`tap → #${t.id} kept`)
+      return
+    }
+    const nextKept = new Set(kept)
+    nextKept.delete(t.id)
+    const nextOutlines = new Map(outlines)
+    nextOutlines.delete(t.id)
+    setKept(nextKept)
+    setOutlines(nextOutlines)
+    setTargets(targets.filter((o) => o.id !== t.id))
+    outlineLog.push(`tap → #${t.id} removed`)
+  }
+
+  const addPersonAt = async (x: number, y: number) => {
+    const source = sourceRef.current
+    if (!source) return
+    setAdding(true)
+    try {
+      const found = await findPersonAt(source, x, y)
+      if (!found) {
+        setAddMiss(true)
+        return
+      }
+      setAddMiss(false)
+      // A little room around the rough box; the close crop then outlines properly.
+      const pad = 0.06
+      const bx = Math.max(0, found.x - found.width * pad)
+      const by = Math.max(0, found.y - found.height * pad)
+      const body = {
+        x: bx,
+        y: by,
+        width: Math.min(1, found.x + found.width * (1 + pad)) - bx,
+        height: Math.min(1, found.y + found.height * (1 + pad)) - by,
+      }
+      const id = Math.max(0, ...targets.map((t) => t.id)) + 1
+      const face = { x: body.x + body.width * 0.35, y: body.y, width: body.width * 0.3, height: body.height * 0.12 }
+      setTargets([...targets, { id, body, face, guessed: true, tap: { x, y }, color: PASTELS[(id - 1) % PASTELS.length] }])
+      outlineLog.push(`tap → #${id} added`)
+    } finally {
+      setAdding(false)
+    }
+  }
+
   // Short tap on the photo: switch the person there between hidden and kept.
   // Long press: show the original, as before.
   const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -255,7 +304,15 @@ export function PhotoTool() {
     if (press) {
       clearTimeout(press.timer)
       const tap = e.type === 'pointerup' && Math.hypot(e.clientX - press.px, e.clientY - press.py) < 12
-      if (masking && tap) {
+      if (tap && maskStyle === 'silhouette') {
+        // Silhouettes: tap a person to go hidden → kept → removed; tap anyone
+        // not outlined yet to add them.
+        if (!outlining && !adding) {
+          const hit = outlineAt(targets, outlines, press.x, press.y)
+          if (hit) cyclePerson(hit)
+          else void addPersonAt(press.x, press.y)
+        }
+      } else if (masking && tap) {
         const hit = targetAt(targets, press.x, press.y, maskStyle === 'silhouette' ? outlines : undefined)
         if (hit) {
           const next = new Set(kept)
@@ -404,10 +461,18 @@ export function PhotoTool() {
               {detection === 'detecting'
                 ? '正在找人…'
                 : targets.length === 0
-                  ? '照片裡沒有找到人'
-                  : outlining
-                    ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
-                    : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
+                  ? maskStyle === 'silhouette'
+                    ? adding
+                      ? '正在找你點的人…'
+                      : `照片裡沒有自動找到人 · 點照片上的人就能加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
+                    : '照片裡沒有找到人'
+                  : adding
+                    ? '正在找你點的人…'
+                    : outlining
+                      ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
+                      : maskStyle === 'silhouette'
+                        ? `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
+                        : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
           )}
 

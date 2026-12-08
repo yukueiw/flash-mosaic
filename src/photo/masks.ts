@@ -29,6 +29,8 @@ export interface MaskTarget {
   face: FaceBox
   /** True when no face was seen and `face` is a guess from the body box. */
   guessed?: boolean
+  /** Added by tapping the photo: where the tap was (0..1 coords). */
+  tap?: { x: number; y: number }
   color: string
 }
 
@@ -100,6 +102,15 @@ export function mainSubject(targets: MaskTarget[]): number | null {
 }
 
 /** The target under a point (0..1 coords), smallest first so people in front win. */
+/** The person whose outline is under the point, smallest first; null on empty background. */
+export function outlineAt(targets: MaskTarget[], outlines: Map<number, Outline>, x: number, y: number): MaskTarget | null {
+  const drawn = targets.filter((t) => {
+    const o = outlines.get(t.id)
+    return o ? maskCovers(o, x, y) : false
+  })
+  return drawn.sort((a, b) => a.body.width * a.body.height - b.body.width * b.body.height)[0] ?? null
+}
+
 export function targetAt(targets: MaskTarget[], x: number, y: number, outlines?: Map<number, Outline>): MaskTarget | null {
   // With outlines, the person actually drawn under the finger wins: boxes of
   // people who stand close overlap a lot, so a box alone picks the wrong one.
