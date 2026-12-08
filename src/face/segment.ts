@@ -10,7 +10,6 @@ import { getFileset } from './detector'
 // and "not this", it cuts out one object. We stroke down the middle of the
 // person we want and down the middle of everyone else nearby, so people who
 // touch or overlap come out as separate outlines.
-const MODEL_PATH = '/models/interactive_segmentation.task'
 // The model looks at a small picture; a crop bigger than this only costs time.
 const CROP_EDGE = 768
 // Room around the person box, so arms and hair at the edge are not cut off.
@@ -25,21 +24,26 @@ const log = (line: string) => {
   if (outlineLog.length > 40) outlineLog.shift()
 }
 
+// Newest model first; the older one is the fallback if a file is missing.
+const MODEL_PATHS = ['/models/interactive_segmentation.task', '/models/magic_touch.tflite']
+
 let segmenterPromise: Promise<InteractiveSegmenter | null> | null = null
 
 function getSegmenter() {
   segmenterPromise ??= (async () => {
-    try {
-      const seg = await InteractiveSegmenter.createFromOptions(await getFileset(), {
-        baseOptions: { modelAssetPath: MODEL_PATH },
-      })
-      log('model: loaded')
-      return seg
-    } catch (err) {
-      log(`model: failed to load (${String(err).slice(0, 160)})`)
-      console.warn('Person outlines unavailable:', err)
-      return null
+    for (const path of MODEL_PATHS) {
+      try {
+        const seg = await InteractiveSegmenter.createFromOptions(await getFileset(), {
+          baseOptions: { modelAssetPath: path },
+        })
+        log(`model: loaded ${path}`)
+        return seg
+      } catch (err) {
+        log(`model: ${path} failed (${String(err).slice(0, 120)})`)
+      }
     }
+    console.warn('Person outlines unavailable')
+    return null
   })()
   return segmenterPromise
 }
