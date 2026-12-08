@@ -223,8 +223,10 @@ function measure(logits: Float32Array, w: number, h: number, box: Prompt['box'])
       if (rowIn && x >= box.x1 && x <= box.x2) inBox++
     }
   }
-  const share = count / (w * h)
-  if (share < 0.02 || share > 0.97) return null
+  // Judge emptiness against the person's own box: a far-away person in a
+  // shared crop covers well under 2% of the whole crop.
+  const boxArea = Math.max(1, (box.x2 - box.x1) * (box.y2 - box.y1))
+  if (inBox < boxArea * 0.05 || count > w * h * 0.97) return null
   const covers = (x: number, y: number) => {
     const px = Math.round(x)
     const py = Math.round(y)
