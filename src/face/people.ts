@@ -62,36 +62,59 @@ export async function detectPeople(
   // front of a standing person stays a separate person (photo silhouettes).
   dedupe: 'overlap' | 'iou' = 'overlap',
   model: PeopleModel = 'small',
+  /** Extra n×n tile grids to scan (photos); none means only landscape halves. */
+  grids: number[] = [],
 ): Promise<FaceBox[]> {
   const detector = await getDetector(model)
   if (!detector) return []
 
-  const found: (FaceBox & { score: number })[] = []
-  const collect = (source: TexImageSource, sx: number, sw: number, cw: number) => {
+  const found: (FaceBox & { score: number; cut: boolean })[] = []
+  // Runs the model on one region (image pixels) and maps boxes back to 0..1.
+  // A box touching a side of the region that is not the photo's edge is
+  // marked cut: probably part of someone who carries on in the next region.
+  const collect = (source: TexImageSource, sx: number, sy: number, sw: number, sh: number, cw: number, ch: number) => {
+    const inner = { l: sx > 0, t: sy > 0, r: sx + sw < width - 1, b: sy + sh < height - 1 }
     for (const d of detector.detect(source).detections) {
       const b = d.boundingBox
       if (!b) continue
+      const m = 0.01
+      const cut =
+        (inner.l && b.originX <= cw * m) ||
+        (inner.t && b.originY <= ch * m) ||
+        (inner.r && b.originX + b.width >= cw * (1 - m)) ||
+        (inner.b && b.originY + b.height >= ch * (1 - m))
       found.push({
         x: (sx + (b.originX * sw) / cw) / width,
-        // Halves keep the full height, so y needs no mapping.
-        y: b.originY / height,
+        y: (sy + (b.originY * sh) / ch) / height,
         width: (b.width * sw) / cw / width,
-        height: b.height / height,
+        height: (b.height * sh) / ch / height,
         score: d.categories[0]?.score ?? 0,
+        cut,
       })
     }
   }
+  const region = (sx: number, sy: number, sw: number, sh: number) => {
+    // The model looks at a small picture anyway; no need for a bigger crop.
+    const k = Math.min(1, 1024 / Math.max(sw, sh))
+    crop.width = Math.max(1, Math.round(sw * k))
+    crop.height = Math.max(1, Math.round(sh * k))
+    crop.getContext('2d')!.drawImage(image, sx, sy, sw, sh, 0, 0, crop.width, crop.height)
+    collect(crop, sx, sy, sw, sh, crop.width, crop.height)
+  }
 
-  collect(image, 0, width, width)
-  if (width > height * 1.2) {
-    const half = width * 0.6
-    crop.width = Math.round(half)
-    crop.height = height
-    const ctx = crop.getContext('2d')!
-    for (const sx of [0, width - half]) {
-      ctx.drawImage(image, sx, 0, half, height, 0, 0, crop.width, crop.height)
-      collect(crop, sx, half, crop.width)
+  collect(image, 0, 0, width, height, width, height)
+  if (grids.length > 0) {
+    // Overlapping n×n tiles, so people far away are big enough for the model.
+    for (const n of grids) {
+      const tw = width / (n - (n - 1) * 0.25)
+      const th = height / (n - (n - 1) * 0.25)
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) region(c * tw * 0.75, r * th * 0.75, tw, th)
+      }
     }
+  } else if (width > height * 1.2) {
+    const half = width * 0.6
+    for (const sx of [0, width - half]) region(sx, 0, half, height)
   }
 
   const believable = found.filter((p) => {
@@ -100,8 +123,10 @@ export async function detectPeople(
     const tallness = (p.height * height) / (p.width * width)
     return p.score >= EDGE_MIN_SCORE && tallness <= EDGE_MAX_TALLNESS
   })
+  // A cut-off box inside a bigger box of the same person is that person's part.
+  const whole = believable.filter((p) => !p.cut || !believable.some((o) => o !== p && o.width * o.height > p.width * p.height && overlapRatio(o, p) > 0.6))
   const kept: (FaceBox & { score: number })[] = []
-  for (const p of believable.sort((a, b) => b.score - a.score)) {
+  for (const p of whole.sort((a, b) => b.score - a.score)) {
     if (kept.every((k) => (dedupe === 'iou' ? iou(k, p) < 0.5 : overlapRatio(k, p) < 0.6))) kept.push(p)
   }
   return kept.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))

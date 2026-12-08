@@ -160,7 +160,7 @@ export function PhotoTool() {
       sourceRef.current = source
 
       const found = await detectFaces(bitmap, bitmap.width, bitmap.height)
-      const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou', 'large')
+      const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou', 'large', Math.max(bitmap.width, bitmap.height) >= 2000 ? [2, 3] : [2])
       peopleRef.current = people
       bitmap.close()
       outlineLog.length = 0
