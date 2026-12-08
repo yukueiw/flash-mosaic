@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlashRenderer } from '../engine/renderer'
-import { detectFaces } from '../face/detector'
+import { detectFaces, type DetectedFace } from '../face/detector'
+import { detectPeople } from '../face/people'
+import { outlineLog, outlinePerson, type Outline } from '../face/segment'
 import { FaceEditor } from '../face/FaceEditor'
 import { newFaceId, type Face } from '../face/faces'
 import { FILTERS, resolveParams } from '../filters'
@@ -8,6 +10,12 @@ import { BATCH_LIMIT, runBatch, type BatchResult } from '../lib/batch'
 import { readCaptureDate, withCaptureDate, type CaptureDate } from '../lib/exif'
 import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
+import { applyMask, buildTargets, mainSubject, MASK_STYLES, targetAt, type MaskStyle, type MaskTarget } from './masks'
+
+// A press shorter than this is a tap (switch a person); longer shows the original.
+const HOLD_MS = 220
+// Add ?debug=1 to the address to see what the outline model did.
+const DEBUG = new URLSearchParams(location.search).has('debug')
 
 type Detection = 'idle' | 'detecting' | 'done' | 'off'
 
@@ -24,6 +32,10 @@ export function PhotoTool() {
   const rendererRef = useRef<FlashRenderer | null>(null)
   const fileNameRef = useRef('photo')
   const captureRef = useRef<CaptureDate | null>(null)
+  // The untouched photo, for finding people's outlines (the WebGL canvas holds the filtered one).
+  const sourceRef = useRef<HTMLCanvasElement | null>(null)
+  const maskCanvasRef = useRef<HTMLCanvasElement>(null)
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null)
 
   const [hasImage, setHasImage] = useState(false)
   const [filterId, setFilterId] = useState(FILTERS[0].id)
@@ -36,6 +48,13 @@ export function PhotoTool() {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [batch, setBatch] = useState<Batch | null>(null)
+  const [maskStyle, setMaskStyle] = useState<MaskStyle>('none')
+  const [targets, setTargets] = useState<MaskTarget[]>([])
+  const [kept, setKept] = useState<Set<number>>(new Set())
+  const [outlines, setOutlines] = useState<Map<number, Outline>>(new Map())
+  const masking = maskStyle !== 'none' && targets.length > 0
+  // Still working out someone's outline for the silhouette style.
+  const outlining = maskStyle === 'silhouette' && targets.some((t) => !outlines.has(t.id))
   const [showDone, toast] = useDoneToast()
 
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0]
@@ -53,10 +72,40 @@ export function PhotoTool() {
   }, [])
 
   useEffect(() => {
-    if (!hasImage || !rendererRef.current) return
-    rendererRef.current.setFaces(faces)
-    rendererRef.current.render(resolveParams(filter), comparing ? 0 : strength / 100)
-  }, [hasImage, filter, strength, comparing, faces])
+    const renderer = rendererRef.current
+    if (!hasImage || !renderer) return
+    renderer.setFaces(faces)
+    renderer.render(resolveParams(filter), comparing ? 0 : strength / 100)
+    // MASK goes on a second canvas over the filtered photo, the one that is saved.
+    const out = maskCanvasRef.current
+    if (out && masking && !comparing) {
+      out.width = renderer.canvas.width
+      out.height = renderer.canvas.height
+      const ctx = out.getContext('2d')!
+      ctx.drawImage(renderer.canvas, 0, 0)
+      applyMask(ctx, maskStyle, targets, kept, outlines)
+    }
+  }, [hasImage, filter, strength, comparing, faces, masking, maskStyle, targets, kept, outlines])
+
+  // Outlines are only needed for the silhouette style; work them out once per photo.
+  useEffect(() => {
+    const source = sourceRef.current
+    if (maskStyle !== 'silhouette' || !source || targets.length === 0) return
+    const missing = targets.filter((t) => !outlines.has(t.id))
+    if (missing.length === 0) return
+    let cancelled = false
+    void (async () => {
+      const next = new Map(outlines)
+      for (const t of missing) {
+        const others = targets.filter((o) => o.id !== t.id).map((o) => o.face)
+        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, t.face, others))
+      }
+      if (!cancelled) setOutlines(next)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [maskStyle, targets, outlines])
 
   const openFile = useCallback(async (file: File) => {
     setError('')
@@ -70,11 +119,28 @@ export function PhotoTool() {
       setAspect(bitmap.width / bitmap.height)
       setFaces([])
       setEditing(false)
+      setTargets([])
+      setKept(new Set())
+      setOutlines(new Map())
       setHasImage(true)
       setDetection('detecting')
 
+      const source = document.createElement('canvas')
+      source.width = bitmap.width
+      source.height = bitmap.height
+      source.getContext('2d')!.drawImage(bitmap, 0, 0)
+      sourceRef.current = source
+
       const found = await detectFaces(bitmap, bitmap.width, bitmap.height)
+      const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou')
       bitmap.close()
+      outlineLog.length = 0
+      outlineLog.push(`found: ${found?.length ?? 0} faces, ${people.length} people`)
+      const detected: DetectedFace[] = found ?? []
+      const everyone = buildTargets(people, detected, source.width, source.height)
+      setTargets(everyone)
+      const subject = mainSubject(everyone)
+      setKept(new Set(subject === null ? [] : [subject]))
       if (found === null) {
         setDetection('off')
       } else {
@@ -99,12 +165,54 @@ export function PhotoTool() {
     setSaving(true)
     try {
       renderer.render(resolveParams(filter), strength / 100)
-      const blob = await withCaptureDate(await renderer.toBlob(), captureRef.current)
-      const name = `${fileNameRef.current}_${filter.id}.jpg`
+      const out = maskCanvasRef.current
+      let raw: Blob
+      if (masking && out) {
+        const ctx = out.getContext('2d')!
+        ctx.drawImage(renderer.canvas, 0, 0)
+        applyMask(ctx, maskStyle, targets, kept, outlines)
+        raw = await new Promise<Blob>((ok, fail) => out.toBlob((b) => (b ? ok(b) : fail(new Error('匯出失敗'))), 'image/jpeg', 0.95))
+      } else {
+        raw = await renderer.toBlob()
+      }
+      const blob = await withCaptureDate(raw, captureRef.current)
+      const name = `${fileNameRef.current}_${filter.id}${masking ? `_${maskStyle}` : ''}.jpg`
       showDone(await deliverFiles([new File([blob], name, { type: 'image/jpeg' })]))
     } finally {
       setSaving(false)
     }
+  }
+
+  // Short tap on the photo: switch the person there between hidden and kept.
+  // Long press: show the original, as before.
+  const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (editing) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const x = (e.clientX - r.left) / r.width
+    const y = (e.clientY - r.top) / r.height
+    const timer = window.setTimeout(() => {
+      pressRef.current = null
+      setComparing(true)
+    }, HOLD_MS)
+    pressRef.current = { timer, x, y }
+  }
+
+  const pressEnd = () => {
+    const press = pressRef.current
+    pressRef.current = null
+    if (press) {
+      clearTimeout(press.timer)
+      if (masking) {
+        const hit = targetAt(targets, press.x, press.y)
+        if (hit) {
+          const next = new Set(kept)
+          if (next.has(hit.id)) next.delete(hit.id)
+          else next.add(hit.id)
+          setKept(next)
+        }
+      }
+    }
+    setComparing(false)
   }
 
   const startBatch = async (list: FileList) => {
@@ -137,12 +245,13 @@ export function PhotoTool() {
           <canvas
             ref={canvasRef}
             className="photo"
-            onPointerDown={() => !editing && setComparing(true)}
-            onPointerUp={() => setComparing(false)}
-            onPointerLeave={() => setComparing(false)}
-            onPointerCancel={() => setComparing(false)}
+            onPointerDown={pressStart}
+            onPointerUp={pressEnd}
+            onPointerLeave={pressEnd}
+            onPointerCancel={pressEnd}
             onContextMenu={(e) => e.preventDefault()}
           />
+          <canvas ref={maskCanvasRef} className={masking && !comparing && !editing ? 'photo mask-layer' : 'photo mask-layer hidden'} aria-hidden="true" />
           {editing && <FaceEditor faces={faces} aspect={aspect} onChange={setFaces} />}
         </div>
         {!hasImage && (
@@ -194,7 +303,7 @@ export function PhotoTool() {
           )}
 
           <div className="section-head">
-            <span className="eyebrow">FILTER</span>
+            <span className="eyebrow">LIGHT · 濾鏡</span>
             <span className="muted small">{filter.description}</span>
           </div>
           <div className="filters" role="radiogroup" aria-label="濾鏡">
@@ -218,7 +327,47 @@ export function PhotoTool() {
             <span className="num">{strength}</span>
           </label>
 
-          <button className="save" onClick={save} disabled={saving || !!batch}>
+          <div className="section-head">
+            <span className="eyebrow">MASK · 隱身</span>
+            <span className="muted small">{MASK_STYLES.find((m) => m.id === maskStyle)?.description}</span>
+          </div>
+          <div className="filters" role="radiogroup" aria-label="隱身款式">
+            {MASK_STYLES.map((m, i) => (
+              <button
+                key={m.id}
+                role="radio"
+                aria-checked={m.id === maskStyle}
+                className={m.id === maskStyle ? 'chip on' : 'chip'}
+                onClick={() => setMaskStyle(m.id)}
+              >
+                <span className="idx">{String(i).padStart(2, '0')}</span>
+                {m.name}
+              </button>
+            ))}
+          </div>
+          {maskStyle !== 'none' && (
+            <p className="small mask-status">
+              {detection === 'detecting'
+                ? '正在找人…'
+                : targets.length === 0
+                  ? '照片裡沒有找到人'
+                  : outlining
+                    ? '正在描出每個人的輪廓…'
+                    : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
+            </p>
+          )}
+
+          {DEBUG && maskStyle !== 'none' && (
+            <pre className="debug">
+              {[
+                `targets: ${targets.map((t) => `#${t.id}@${Math.round((t.body.x + t.body.width / 2) * 100)}%`).join(' ')}`,
+                `kept: ${[...kept].join(', ') || 'none'}`,
+                ...outlineLog,
+              ].join('\n')}
+            </pre>
+          )}
+
+          <button className="save" onClick={save} disabled={saving || !!batch || (maskStyle === 'silhouette' && outlining)}>
             {saving ? '處理中…' : '儲存照片'}
           </button>
 

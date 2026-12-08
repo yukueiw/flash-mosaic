@@ -1,0 +1,147 @@
+import type { FaceBox } from '../engine/renderer'
+import type { DetectedFace } from '../face/detector'
+import { headFromPerson } from '../face/people'
+import type { Outline } from '../face/segment'
+import { pixelate } from '../video/mosaic'
+
+/**
+ * The MASK styles: ways to hide people, next to the LIGHT filters. Like
+ * filters, each has a number; new ones are added here.
+ */
+export type MaskStyle = 'none' | 'pixel' | 'silhouette'
+
+export const MASK_STYLES: { id: MaskStyle; name: string; description: string }[] = [
+  { id: 'none', name: '無', description: '不處理任何人' },
+  { id: 'pixel', name: '像素', description: '路人的臉打上馬賽克' },
+  { id: 'silhouette', name: '彩色剪影', description: '路人整個人換成粉彩色塊，主角保留' },
+]
+
+// Soft pastels that read as "not a real person" on any background. Each person
+// gets the next one, left to right.
+export const PASTELS = ['#A9CDF5', '#F5B5D3', '#C8B5F0', '#F7E08A', '#A8E6C1', '#F7C29B']
+
+/** Someone in the photo who can be hidden or kept. */
+export interface MaskTarget {
+  id: number
+  /** Whole body when the people model found them, else the face area. */
+  body: FaceBox
+  /** The face (found, or estimated from the body). */
+  face: FaceBox
+  color: string
+}
+
+const center = (b: FaceBox) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
+const contains = (b: FaceBox, p: { x: number; y: number }) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height
+
+/**
+ * Everyone in the photo: each person the people model found (with the face
+ * nearest their head), plus faces with no person box around them at all
+ * (close-ups, where the body is out of frame).
+ */
+export function buildTargets(people: FaceBox[], faces: DetectedFace[], width: number, height: number): MaskTarget[] {
+  const used = new Set<DetectedFace>()
+  const fromPeople = people.map((p) => {
+    // The free face whose center is in this person's top half, closest to the head.
+    const head = { x: p.x + p.width / 2, y: p.y + p.height * 0.1 }
+    const face = faces
+      .filter((f) => !used.has(f) && contains({ ...p, height: p.height * 0.5 }, center(f)))
+      .sort((a, b) => Math.hypot(center(a).x - head.x, center(a).y - head.y) - Math.hypot(center(b).x - head.x, center(b).y - head.y))[0]
+    if (face) used.add(face)
+    return { body: p, face: face ?? headFromPerson(p, width, height) }
+  })
+  // Only faces inside no person box at all; a face inside someone's box is
+  // that crowd, not a separate person.
+  const lonelyFaces = faces
+    .filter((f) => !used.has(f) && !people.some((p) => contains(p, center(f))))
+    .map((f) => ({
+      // Head and shoulders around the face.
+      body: { x: f.x - f.width * 0.8, y: f.y - f.height * 0.3, width: f.width * 2.6, height: f.height * 3 },
+      face: f,
+    }))
+  return [...fromPeople, ...lonelyFaces]
+    .sort((a, b) => a.body.x - b.body.x)
+    .map((t, i) => ({ ...t, id: i + 1, color: PASTELS[i % PASTELS.length] }))
+}
+
+/**
+ * The person to keep by default: big and near the middle, as subjects usually
+ * are. Judged by the face when there is one, since a body box can be cut off.
+ */
+export function mainSubject(targets: MaskTarget[]): number | null {
+  let best: MaskTarget | null = null
+  let bestScore = -Infinity
+  for (const t of targets) {
+    const c = center(t.body)
+    const offCenter = Math.hypot(c.x - 0.5, (c.y - 0.5) * 0.5)
+    const score = Math.sqrt(t.face.width * t.face.height) * (1 - offCenter)
+    if (score > bestScore) {
+      best = t
+      bestScore = score
+    }
+  }
+  return best?.id ?? null
+}
+
+/** The target under a point (0..1 coords), smallest first so people in front win. */
+export function targetAt(targets: MaskTarget[], x: number, y: number): MaskTarget | null {
+  const hits = targets.filter((t) => x >= t.body.x && x <= t.body.x + t.body.width && y >= t.body.y && y <= t.body.y + t.body.height)
+  hits.sort((a, b) => a.body.width * a.body.height - b.body.width * b.body.height)
+  return hits[0] ?? null
+}
+
+const tint = document.createElement('canvas')
+const layer = document.createElement('canvas')
+
+/**
+ * Fills one person's outline with a flat color (or, with 'destination-out',
+ * cuts it away), grown by a couple of pixels so edges are covered.
+ */
+export function drawSilhouette(ctx: CanvasRenderingContext2D, outline: Outline, color: string, op: GlobalCompositeOperation = 'source-over') {
+  const W = ctx.canvas.width
+  const H = ctx.canvas.height
+  const rx = Math.round(outline.rect.x * W)
+  const ry = Math.round(outline.rect.y * H)
+  const rw = Math.max(1, Math.round(outline.rect.width * W))
+  const rh = Math.max(1, Math.round(outline.rect.height * H))
+  tint.width = rw
+  tint.height = rh
+  const t = tint.getContext('2d')!
+  t.imageSmoothingEnabled = true
+  const grow = Math.max(1.5, Math.min(rw, rh) * 0.008)
+  for (const [dx, dy] of [[0, 0], [grow, 0], [-grow, 0], [0, grow], [0, -grow]]) t.drawImage(outline.mask, dx, dy, rw, rh)
+  t.globalCompositeOperation = 'source-in'
+  t.fillStyle = color
+  t.fillRect(0, 0, rw, rh)
+  ctx.globalCompositeOperation = op
+  ctx.drawImage(tint, rx, ry)
+  ctx.globalCompositeOperation = 'source-over'
+}
+
+/** Applies a mask style to everyone not kept, on a canvas already holding the photo. */
+export function applyMask(
+  ctx: CanvasRenderingContext2D,
+  style: MaskStyle,
+  targets: MaskTarget[],
+  kept: Set<number>,
+  outlines: Map<number, Outline>,
+) {
+  const hidden = targets.filter((t) => !kept.has(t.id))
+  if (style === 'pixel') pixelate(ctx, hidden.map((t) => t.face), 'face')
+  if (style === 'silhouette') {
+    // Paint on a separate layer: people further back first, so nearer ones sit
+    // on top, then cut the kept people out so no color ever lands on them.
+    layer.width = ctx.canvas.width
+    layer.height = ctx.canvas.height
+    const l = layer.getContext('2d')!
+    const byArea = (a: MaskTarget, b: MaskTarget) => a.body.width * a.body.height - b.body.width * b.body.height
+    for (const t of [...hidden].sort(byArea)) {
+      const o = outlines.get(t.id)
+      if (o) drawSilhouette(l, o, t.color)
+    }
+    for (const t of targets.filter((t) => kept.has(t.id))) {
+      const o = outlines.get(t.id)
+      if (o) drawSilhouette(l, o, '#000', 'destination-out')
+    }
+    ctx.drawImage(layer, 0, 0)
+  }
+}
