@@ -4,8 +4,16 @@ import { getFileset, overlapRatio, type DetectedFace } from './detector'
 
 // Finds whole people, which works for side views, backs of heads and people
 // too far away for a face model. The head is then estimated from the body.
-const MODEL_PATH = '/models/efficientdet_lite0.tflite'
+// 'small' is fast enough for every video frame; 'large' is for single photos.
+export type PeopleModel = 'small' | 'large'
+const MODEL_PATHS: Record<PeopleModel, string> = {
+  small: '/models/efficientdet_lite0.tflite',
+  large: '/models/efficientdet_lite2.tflite',
+}
 const MIN_SCORE = 0.4
+// Photos ask for less certainty: a missed person stays visible, which is the
+// worse mistake for a privacy mask, and a wrong extra target can be tapped off.
+const PHOTO_MIN_SCORE = 0.3
 // Someone leaving the frame shows up as a thin slice of arm or shoulder at the
 // edge. Only count people cut off by the left or right edge when the model is
 // sure and the box still looks like a body, not a sliver.
@@ -13,24 +21,29 @@ const EDGE = 0.01
 const EDGE_MIN_SCORE = 0.6
 const EDGE_MAX_TALLNESS = 3.2
 
-let detectorPromise: Promise<ObjectDetector | null> | null = null
+const detectors = new Map<PeopleModel, Promise<ObjectDetector | null>>()
 
-function getDetector(): Promise<ObjectDetector | null> {
-  detectorPromise ??= (async () => {
-    try {
-      return await ObjectDetector.createFromOptions(await getFileset(), {
-        baseOptions: { modelAssetPath: MODEL_PATH },
-        runningMode: 'IMAGE',
-        scoreThreshold: MIN_SCORE,
-        categoryAllowlist: ['person'],
-        maxResults: 30,
-      })
-    } catch (err) {
-      console.warn('Person detection unavailable:', err)
-      return null
-    }
-  })()
-  return detectorPromise
+function getDetector(model: PeopleModel): Promise<ObjectDetector | null> {
+  let promise = detectors.get(model)
+  if (!promise) {
+    promise = (async () => {
+      try {
+        return await ObjectDetector.createFromOptions(await getFileset(), {
+          baseOptions: { modelAssetPath: MODEL_PATHS[model] },
+          runningMode: 'IMAGE',
+          scoreThreshold: model === 'large' ? PHOTO_MIN_SCORE : MIN_SCORE,
+          categoryAllowlist: ['person'],
+          maxResults: 30,
+        })
+      } catch (err) {
+        console.warn(`Person detection (${model}) unavailable:`, err)
+        // The large model is optional; fall back to the small one.
+        return model === 'large' ? getDetector('small') : null
+      }
+    })()
+    detectors.set(model, promise)
+  }
+  return promise
 }
 
 const crop = document.createElement('canvas')
@@ -48,8 +61,9 @@ export async function detectPeople(
   // 'iou': only near-identical boxes are the same person, so someone kneeling in
   // front of a standing person stays a separate person (photo silhouettes).
   dedupe: 'overlap' | 'iou' = 'overlap',
+  model: PeopleModel = 'small',
 ): Promise<FaceBox[]> {
-  const detector = await getDetector()
+  const detector = await getDetector(model)
   if (!detector) return []
 
   const found: (FaceBox & { score: number })[] = []

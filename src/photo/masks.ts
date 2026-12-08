@@ -31,6 +31,11 @@ export interface MaskTarget {
 }
 
 const center = (b: FaceBox) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
+const clip = (b: FaceBox): FaceBox => {
+  const x = Math.max(0, b.x)
+  const y = Math.max(0, b.y)
+  return { x, y, width: Math.min(1, b.x + b.width) - x, height: Math.min(1, b.y + b.height) - y }
+}
 const contains = (b: FaceBox, p: { x: number; y: number }) => p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height
 
 /**
@@ -38,7 +43,12 @@ const contains = (b: FaceBox, p: { x: number; y: number }) => p.x >= b.x && p.x 
  * nearest their head), plus faces with no person box around them at all
  * (close-ups, where the body is out of frame).
  */
-export function buildTargets(people: FaceBox[], faces: DetectedFace[], width: number, height: number): MaskTarget[] {
+export function buildTargets(
+  people: FaceBox[],
+  faces: (DetectedFace & { source?: 'auto' | 'manual' })[],
+  width: number,
+  height: number,
+): MaskTarget[] {
   const used = new Set<DetectedFace>()
   const fromPeople = people.map((p) => {
     // The free face whose center is in this person's top half, closest to the head.
@@ -51,11 +61,14 @@ export function buildTargets(people: FaceBox[], faces: DetectedFace[], width: nu
   })
   // Only faces inside no person box at all; a face inside someone's box is
   // that crowd, not a separate person.
+  // A face marked by hand always counts: the user is pointing at a person the
+  // people model missed, even when they stand inside someone else's box.
   const lonelyFaces = faces
-    .filter((f) => !used.has(f) && !people.some((p) => contains(p, center(f))))
+    .filter((f) => !used.has(f) && (f.source === 'manual' || !people.some((p) => contains(p, center(f)))))
     .map((f) => ({
-      // Head and shoulders around the face.
-      body: { x: f.x - f.width * 0.8, y: f.y - f.height * 0.3, width: f.width * 2.6, height: f.height * 3 },
+      // Room for a whole body below the face, in whatever pose; the outline
+      // model decides what is actually the person.
+      body: clip({ x: f.x - f.width * 1.8, y: f.y - f.height * 0.4, width: f.width * 4.6, height: f.height * 8 }),
       face: f,
     }))
   return [...fromPeople, ...lonelyFaces]

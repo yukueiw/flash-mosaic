@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FlashRenderer } from '../engine/renderer'
+import { FlashRenderer, type FaceBox } from '../engine/renderer'
 import { detectFaces, type DetectedFace } from '../face/detector'
 import { detectPeople } from '../face/people'
 import { outlineLog, outlinePerson, type Outline } from '../face/segment'
@@ -35,7 +35,9 @@ export function PhotoTool() {
   // The untouched photo, for finding people's outlines (the WebGL canvas holds the filtered one).
   const sourceRef = useRef<HTMLCanvasElement | null>(null)
   const maskCanvasRef = useRef<HTMLCanvasElement>(null)
-  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null)
+  const pressRef = useRef<{ timer: number; x: number; y: number; px: number; py: number } | null>(null)
+  // People found when the photo opened; targets are rebuilt from these when faces are marked by hand.
+  const peopleRef = useRef<FaceBox[]>([])
 
   const [hasImage, setHasImage] = useState(false)
   const [filterId, setFilterId] = useState(FILTERS[0].id)
@@ -132,7 +134,8 @@ export function PhotoTool() {
       sourceRef.current = source
 
       const found = await detectFaces(bitmap, bitmap.width, bitmap.height)
-      const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou')
+      const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou', 'large')
+      peopleRef.current = people
       bitmap.close()
       outlineLog.length = 0
       outlineLog.push(`found: ${found?.length ?? 0} faces, ${people.length} people`)
@@ -183,6 +186,29 @@ export function PhotoTool() {
     }
   }
 
+  // Faces marked by hand become people to mask too. Rebuilding renumbers
+  // everyone, so carry over who was kept and the outlines already worked out.
+  const changeFaces = (next: Face[]) => {
+    setFaces(next)
+    const source = sourceRef.current
+    if (!source) return
+    const rebuilt = buildTargets(peopleRef.current, next, source.width, source.height)
+    const same = (a: MaskTarget, b: MaskTarget) =>
+      a.body.x === b.body.x && a.body.y === b.body.y && a.body.width === b.body.width && a.face.x === b.face.x && a.face.y === b.face.y
+    const nextKept = new Set<number>()
+    const nextOutlines = new Map<number, Outline>()
+    for (const t of rebuilt) {
+      const old = targets.find((o) => same(o, t))
+      if (!old) continue
+      if (kept.has(old.id)) nextKept.add(t.id)
+      const outline = outlines.get(old.id)
+      if (outline) nextOutlines.set(t.id, outline)
+    }
+    setTargets(rebuilt)
+    setKept(nextKept)
+    setOutlines(nextOutlines)
+  }
+
   // Short tap on the photo: switch the person there between hidden and kept.
   // Long press: show the original, as before.
   const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -194,15 +220,18 @@ export function PhotoTool() {
       pressRef.current = null
       setComparing(true)
     }, HOLD_MS)
-    pressRef.current = { timer, x, y }
+    pressRef.current = { timer, x, y, px: e.clientX, py: e.clientY }
   }
 
-  const pressEnd = () => {
+  // Only a real tap switches a person: lifting the finger where it went down.
+  // Scrolling the page past the photo cancels the press and must not count.
+  const pressEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const press = pressRef.current
     pressRef.current = null
     if (press) {
       clearTimeout(press.timer)
-      if (masking) {
+      const tap = e.type === 'pointerup' && Math.hypot(e.clientX - press.px, e.clientY - press.py) < 12
+      if (masking && tap) {
         const hit = targetAt(targets, press.x, press.y)
         if (hit) {
           const next = new Set(kept)
@@ -252,7 +281,7 @@ export function PhotoTool() {
             onContextMenu={(e) => e.preventDefault()}
           />
           <canvas ref={maskCanvasRef} className={masking && !comparing && !editing ? 'photo mask-layer' : 'photo mask-layer hidden'} aria-hidden="true" />
-          {editing && <FaceEditor faces={faces} aspect={aspect} onChange={setFaces} />}
+          {editing && <FaceEditor faces={faces} aspect={aspect} onChange={changeFaces} />}
         </div>
         {!hasImage && (
           <label

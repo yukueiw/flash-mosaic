@@ -29,6 +29,12 @@ const MODELS = [
     url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite',
   },
   {
+    // A larger people model, for photos: finds people in odd poses (kneeling,
+    // lying down, back to the camera) that the small one misses.
+    file: 'efficientdet_lite2.tflite',
+    url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite',
+  },
+  {
     // Whole people, for side views, backs and people too far for a face model.
     file: 'efficientdet_lite0.tflite',
     url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
