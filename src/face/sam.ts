@@ -106,6 +106,7 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
     const encoded = await sam.encoder.run({ [sam.encoder.inputNames[0]]: tensor })
     const embeddings = encoded[sam.encoder.outputNames[0]]
     const encodedAt = performance.now()
+    const guide = grayOf(crop)
 
     // SAM's prompt format: box corners are labels 2 and 3, a point on the
     // person is 1, a point on someone else is 0. Coordinates in the 1024 frame.
@@ -143,7 +144,7 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
         orig_im_size: new ort.Tensor('float32', new Float32Array([crop.height, crop.width]), [2]),
       })
       const score = (out.iou_predictions?.data as Float32Array | undefined)?.[0] ?? 0
-      const made = toCanvas(out.masks.data as Float32Array, out.masks.dims[3], out.masks.dims[2], b)
+      const made = toCanvas(out.masks.data as Float32Array, out.masks.dims[3], out.masks.dims[2], b, guide)
       if (!made) {
         notes.push(`${name} empty`)
         continue
@@ -179,6 +180,7 @@ function toCanvas(
   w: number,
   h: number,
   box: Prompt['box'],
+  guide?: Float32Array,
 ): { canvas: HTMLCanvasElement; inBox: number; covers: (x: number, y: number) => boolean } | null {
   const c = document.createElement('canvas')
   c.width = w
@@ -188,6 +190,9 @@ function toCanvas(
   // Where SAM is unsure its logits flicker around zero in a fine grid, which
   // shows as dotted holes; averaging over a small window removes them.
   logits = smooth(logits, w, h, 3)
+  // SAM's mask is worked out at a quarter of this size; let the photo's own
+  // edges decide where the line falls (guided filter), so it hugs the person.
+  if (guide && guide.length === w * h) logits = refine(guide, logits, w, h)
   let count = 0
   let inBox = 0
   for (let y = 0; y < h; y++) {
@@ -266,52 +271,114 @@ export async function samPersonAt(
       wholeCache.set(image, whole)
     }
     const { w, h, scale } = whole
-    const out = await sam.decoder.run({
-      image_embeddings: whole.embeddings,
-      // One point on the person, plus SAM's "no box" padding point.
-      point_coords: new ort.Tensor('float32', Float32Array.from([x * image.width * scale, y * image.height * scale, 0, 0]), [1, 2, 2]),
-      point_labels: new ort.Tensor('float32', Float32Array.from([1, -1]), [1, 2]),
-      mask_input: new ort.Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]),
-      has_mask_input: new ort.Tensor('float32', new Float32Array([0]), [1]),
-      orig_im_size: new ort.Tensor('float32', new Float32Array([h, w]), [2]),
-    })
-    const mw = out.masks.dims[3]
-    const mh = out.masks.dims[2]
-    const logits = smooth(out.masks.data as Float32Array, mw, mh, 2)
-    // Only the patch connected to the tap, so a stray blob elsewhere does not stretch the box.
-    const sx = Math.min(mw - 1, Math.max(0, Math.round(x * mw)))
-    const sy = Math.min(mh - 1, Math.max(0, Math.round(y * mh)))
-    if (logits[sy * mw + sx] <= 0) {
+    const tx = x * image.width * scale
+    const ty = y * image.height * scale
+    // Box (0..1) of the mask patch touching the tap, for the given extra prompt points.
+    const regionFor = async (extra: number[], labels: number[]) => {
+      const out = await sam.decoder.run({
+        image_embeddings: whole.embeddings,
+        point_coords: new ort.Tensor('float32', Float32Array.from([tx, ty, ...extra]), [1, 1 + labels.length, 2]),
+        point_labels: new ort.Tensor('float32', Float32Array.from([1, ...labels]), [1, 1 + labels.length]),
+        mask_input: new ort.Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]),
+        has_mask_input: new ort.Tensor('float32', new Float32Array([0]), [1]),
+        orig_im_size: new ort.Tensor('float32', new Float32Array([h, w]), [2]),
+      })
+      return patchBox(smooth(out.masks.data as Float32Array, out.masks.dims[3], out.masks.dims[2], 2), out.masks.dims[3], out.masks.dims[2], x, y)
+    }
+    // A single point often gets just the part tapped (a shirt, a face). Ask
+    // again with a box a bit bigger than what came back: SAM then tends to
+    // take the whole thing. Stop when it stops growing.
+    let box = await regionFor([0, 0], [-1])
+    if (!box) {
       log(`tap at ${Math.round(x * 100)}%,${Math.round(y * 100)}%: nothing there`)
       return null
     }
-    const seen = new Uint8Array(mw * mh)
-    const stack = [sy * mw + sx]
-    seen[stack[0]] = 1
-    let x1 = sx
-    let x2 = sx
-    let y1 = sy
-    let y2 = sy
-    while (stack.length > 0) {
-      const i = stack.pop()!
-      const px = i % mw
-      const py = (i - px) / mw
-      if (px < x1) x1 = px
-      if (px > x2) x2 = px
-      if (py < y1) y1 = py
-      if (py > y2) y2 = py
-      for (const j of [px > 0 ? i - 1 : -1, px < mw - 1 ? i + 1 : -1, py > 0 ? i - mw : -1, py < mh - 1 ? i + mw : -1]) {
-        if (j >= 0 && !seen[j] && logits[j] > 0) {
-          seen[j] = 1
-          stack.push(j)
-        }
-      }
+    for (let round = 0; round < 3; round++) {
+      const g = 0.25
+      const bx1 = Math.max(0, box.x - box.width * g) * w
+      const by1 = Math.max(0, box.y - box.height * g) * h
+      const bx2 = Math.min(1, box.x + box.width * (1 + g)) * w
+      const by2 = Math.min(1, box.y + box.height * (1 + g)) * h
+      const grown = await regionFor([bx1, by1, bx2, by2], [2, 3])
+      if (!grown || grown.width * grown.height <= box.width * box.height * 1.15) break
+      box = grown
     }
-    const box = { x: x1 / mw, y: y1 / mh, width: (x2 - x1 + 1) / mw, height: (y2 - y1 + 1) / mh }
     log(`tap at ${Math.round(x * 100)}%,${Math.round(y * 100)}%: found ${Math.round(box.width * 100)}×${Math.round(box.height * 100)}%`)
     return box
   } catch (err) {
     log(`tap failed (${String(err).slice(0, 160)})`)
     return null
   }
+}
+
+/** The crop as brightness 0..1, the guide for edge refinement. */
+function grayOf(image: HTMLCanvasElement): Float32Array {
+  const data = image.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, image.width, image.height).data
+  const out = new Float32Array(image.width * image.height)
+  for (let i = 0; i < out.length; i++) out[i] = (data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114) / 255
+  return out
+}
+
+/**
+ * Guided filter (He et al.): the mask follows edges in the photo within a
+ * few pixels. Takes and returns logits (cut at 0).
+ */
+function refine(guide: Float32Array, logits: Float32Array, w: number, h: number): Float32Array {
+  const n = w * h
+  const r = Math.max(2, Math.round(Math.max(w, h) / 128))
+  const eps = 0.005
+  const p = new Float32Array(n)
+  const ii = new Float32Array(n)
+  const ip = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    p[i] = 1 / (1 + Math.exp(-logits[i]))
+    ii[i] = guide[i] * guide[i]
+    ip[i] = guide[i] * p[i]
+  }
+  const mI = smooth(guide, w, h, r)
+  const mP = smooth(p, w, h, r)
+  const mII = smooth(ii, w, h, r)
+  const mIP = smooth(ip, w, h, r)
+  const a = new Float32Array(n)
+  const b = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const v = mII[i] - mI[i] * mI[i]
+    a[i] = (mIP[i] - mI[i] * mP[i]) / (v + eps)
+    b[i] = mP[i] - a[i] * mI[i]
+  }
+  const mA = smooth(a, w, h, r)
+  const mB = smooth(b, w, h, r)
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) out[i] = mA[i] * guide[i] + mB[i] - 0.5
+  return out
+}
+
+/** Box (0..1) of the mask patch connected to the point (0..1); null if the point is outside the mask. */
+function patchBox(logits: Float32Array, mw: number, mh: number, x: number, y: number) {
+  const sx = Math.min(mw - 1, Math.max(0, Math.round(x * mw)))
+  const sy = Math.min(mh - 1, Math.max(0, Math.round(y * mh)))
+  if (logits[sy * mw + sx] <= 0) return null
+  const seen = new Uint8Array(mw * mh)
+  const stack = [sy * mw + sx]
+  seen[stack[0]] = 1
+  let x1 = sx
+  let x2 = sx
+  let y1 = sy
+  let y2 = sy
+  while (stack.length > 0) {
+    const i = stack.pop()!
+    const px = i % mw
+    const py = (i - px) / mw
+    if (px < x1) x1 = px
+    if (px > x2) x2 = px
+    if (py < y1) y1 = py
+    if (py > y2) y2 = py
+    for (const j of [px > 0 ? i - 1 : -1, px < mw - 1 ? i + 1 : -1, py > 0 ? i - mw : -1, py < mh - 1 ? i + mw : -1]) {
+      if (j >= 0 && !seen[j] && logits[j] > 0) {
+        seen[j] = 1
+        stack.push(j)
+      }
+    }
+  }
+  return { x: x1 / mw, y: y1 / mh, width: (x2 - x1 + 1) / mw, height: (y2 - y1 + 1) / mh }
 }

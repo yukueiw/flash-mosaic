@@ -94,9 +94,9 @@ async function outlineOne(
   height: number,
   box: FaceBox,
   face: FaceBox | null,
-  others: { body: FaceBox; face: FaceBox | null; tap?: { x: number; y: number } }[] = [],
+  others: { body: FaceBox; face: FaceBox | null; taps?: { x: number; y: number }[] }[] = [],
   /** Where the user tapped this person, if they were added by hand (0..1 image coords). */
-  tap: { x: number; y: number } | null = null,
+  taps: { x: number; y: number }[] = [],
 ): Promise<Outline> {
   // The people model sometimes boxes only the head and shoulders of someone
   // standing in a crowd. With a seen face, make room for a whole body below it.
@@ -135,10 +135,10 @@ async function outlineOne(
     crop,
     {
       box: { x1: tl.x, y1: tl.y, x2: br.x, y2: br.y },
-      include: (tap ? [tap] : face ? [{ x: face.x + face.width / 2, y: face.y + face.height / 2 }] : [])
+      include: (taps.length > 0 ? taps : face ? [{ x: face.x + face.width / 2, y: face.y + face.height / 2 }] : [])
         .map((p) => px(toCrop(p)))
         .filter((p) => p.x >= 0 && p.y >= 0 && p.x <= cw && p.y <= ch),
-      exclude: others.flatMap((o) => (o.tap ? [o.tap] : prompt(o.body, o.face)).map(toCrop).filter(inside).map(px)),
+      exclude: others.flatMap((o) => (o.taps?.length ? o.taps : prompt(o.body, o.face)).map(toCrop).filter(inside).map(px)),
     },
     log,
   )

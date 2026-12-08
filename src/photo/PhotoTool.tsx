@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlashRenderer, type FaceBox } from '../engine/renderer'
-import { detectFaces, type DetectedFace } from '../face/detector'
+import { detectFaces, overlapRatio, type DetectedFace } from '../face/detector'
 import { detectPeople } from '../face/people'
 import { findPersonAt, outlineLog, outlinePerson, type Outline } from '../face/segment'
 import { FaceEditor } from '../face/FaceEditor'
@@ -10,7 +10,7 @@ import { BATCH_LIMIT, runBatch, type BatchResult } from '../lib/batch'
 import { readCaptureDate, withCaptureDate, type CaptureDate } from '../lib/exif'
 import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
-import { applyMask, buildTargets, mainSubject, MASK_STYLES, outlineAt, PASTELS, targetAt, type MaskStyle, type MaskTarget } from './masks'
+import { applyMask, buildTargets, mainSubject, maskCovers, MASK_STYLES, outlineAt, PASTELS, targetAt, type MaskStyle, type MaskTarget } from './masks'
 
 // A press shorter than this is a tap (switch a person); longer shows the original.
 const HOLD_MS = 220
@@ -122,9 +122,9 @@ export function PhotoTool() {
         if (cancelled) return
         if (outlinesRef.current.has(t.id)) continue
         const faceOf = (o: MaskTarget) => (o.guessed ? null : o.face)
-        const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o), tap: o.tap }))
+        const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o), taps: o.taps }))
         outlineLog.push(`#${t.id}${t.guessed ? ' (no face seen)' : ''}:`)
-        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.tap ?? null)
+        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.taps ?? [])
         if (cancelled) return
         outlinesRef.current = new Map(outlinesRef.current).set(t.id, outline)
         setOutlines(outlinesRef.current)
@@ -236,6 +236,12 @@ export function PhotoTool() {
     setOutlines(nextOutlines)
   }
 
+  const union = (a: FaceBox, b: FaceBox): FaceBox => {
+    const x = Math.min(a.x, b.x)
+    const y = Math.min(a.y, b.y)
+    return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }
+  }
+
   const cyclePerson = (t: MaskTarget) => {
     if (!kept.has(t.id)) {
       setKept(new Set(kept).add(t.id))
@@ -263,19 +269,41 @@ export function PhotoTool() {
         return
       }
       setAddMiss(false)
+      const inside = (b: FaceBox) => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
+      // Tapped on someone the people model found: their whole box, so a tap
+      // on a shirt still covers the whole person.
+      const person = peopleRef.current.filter(inside).sort((a, b) => a.width * a.height - b.width * b.height)[0]
+      const rough = person ? union(found, person) : found
       // A little room around the rough box; the close crop then outlines properly.
       const pad = 0.06
-      const bx = Math.max(0, found.x - found.width * pad)
-      const by = Math.max(0, found.y - found.height * pad)
-      const body = {
+      const bx = Math.max(0, rough.x - rough.width * pad)
+      const by = Math.max(0, rough.y - rough.height * pad)
+      let body = {
         x: bx,
         y: by,
-        width: Math.min(1, found.x + found.width * (1 + pad)) - bx,
-        height: Math.min(1, found.y + found.height * (1 + pad)) - by,
+        width: Math.min(1, rough.x + rough.width * (1 + pad)) - bx,
+        height: Math.min(1, rough.y + rough.height * (1 + pad)) - by,
+      }
+      // Tapped on a part of someone already there (legs below a coloured
+      // torso): grow that person instead of starting a new colour.
+      const same = targets.find((t) => {
+        const o = outlines.get(t.id)
+        return o && overlapRatio(t.body, body) > 0.5 && maskCovers(o, x, y, 0.04)
+      })
+      if (same) {
+        body = union(same.body, body)
+        const grown = { ...same, body, taps: [...(same.taps ?? []), { x, y }] }
+        const nextOutlines = new Map(outlines)
+        nextOutlines.delete(same.id)
+        outlinesRef.current = nextOutlines
+        setOutlines(nextOutlines)
+        setTargets(targets.map((t) => (t.id === same.id ? grown : t)))
+        outlineLog.push(`tap → #${same.id} extended`)
+        return
       }
       const id = Math.max(0, ...targets.map((t) => t.id)) + 1
       const face = { x: body.x + body.width * 0.35, y: body.y, width: body.width * 0.3, height: body.height * 0.12 }
-      setTargets([...targets, { id, body, face, guessed: true, tap: { x, y }, color: PASTELS[(id - 1) % PASTELS.length] }])
+      setTargets([...targets, { id, body, face, guessed: true, taps: [{ x, y }], color: PASTELS[(id - 1) % PASTELS.length] }])
       outlineLog.push(`tap → #${id} added`)
     } finally {
       setAdding(false)

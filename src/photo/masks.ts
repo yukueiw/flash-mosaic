@@ -29,8 +29,8 @@ export interface MaskTarget {
   face: FaceBox
   /** True when no face was seen and `face` is a guess from the body box. */
   guessed?: boolean
-  /** Added by tapping the photo: where the tap was (0..1 coords). */
-  tap?: { x: number; y: number }
+  /** Added or extended by tapping the photo: where the taps were (0..1 coords). */
+  taps?: { x: number; y: number }[]
   color: string
 }
 
@@ -128,12 +128,16 @@ export function targetAt(targets: MaskTarget[], x: number, y: number, outlines?:
 
 const probe = document.createElement('canvas')
 
-/** True when the outline covers the point (0..1 image coords), with a little slack. */
-function maskCovers(o: Outline, x: number, y: number): boolean {
+/**
+ * True when the outline covers the point (0..1 image coords), with a little
+ * slack; with `near` (a fraction of the image width), anywhere within that distance.
+ */
+export function maskCovers(o: Outline, x: number, y: number, near = 0): boolean {
   const u = (x - o.rect.x) / o.rect.width
   const v = (y - o.rect.y) / o.rect.height
-  if (u < 0 || u > 1 || v < 0 || v > 1) return false
-  const r = 4
+  const r = Math.max(4, Math.round((near / o.rect.width) * o.mask.width))
+  const slack = r / o.mask.width
+  if (u < -slack || u > 1 + slack || v < -slack || v > 1 + slack) return false
   probe.width = probe.height = r * 2 + 1
   const ctx = probe.getContext('2d', { willReadFrequently: true })!
   ctx.clearRect(0, 0, probe.width, probe.height)
