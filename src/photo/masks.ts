@@ -27,6 +27,8 @@ export interface MaskTarget {
   body: FaceBox
   /** The face (found, or estimated from the body). */
   face: FaceBox
+  /** True when no face was seen and `face` is a guess from the body box. */
+  guessed?: boolean
   color: string
 }
 
@@ -57,7 +59,7 @@ export function buildTargets(
       .filter((f) => !used.has(f) && contains({ ...p, height: p.height * 0.5 }, center(f)))
       .sort((a, b) => Math.hypot(center(a).x - head.x, center(a).y - head.y) - Math.hypot(center(b).x - head.x, center(b).y - head.y))[0]
     if (face) used.add(face)
-    return { body: p, face: face ?? headFromPerson(p, width, height) }
+    return { body: p, face: face ?? headFromPerson(p, width, height), guessed: !face }
   })
   // Only faces inside no person box at all; a face inside someone's box is
   // that crowd, not a separate person.
@@ -86,7 +88,8 @@ export function mainSubject(targets: MaskTarget[]): number | null {
   for (const t of targets) {
     const c = center(t.body)
     const offCenter = Math.hypot(c.x - 0.5, (c.y - 0.5) * 0.5)
-    const score = Math.sqrt(t.face.width * t.face.height) * (1 - offCenter)
+    // A guessed head is a rough size; a face actually seen is the better sign of a subject.
+    const score = Math.sqrt(t.face.width * t.face.height) * (1 - offCenter) * (t.guessed ? 0.5 : 1)
     if (score > bestScore) {
       best = t
       bestScore = score

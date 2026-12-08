@@ -99,8 +99,10 @@ export function PhotoTool() {
     void (async () => {
       const next = new Map(outlines)
       for (const t of missing) {
-        const others = targets.filter((o) => o.id !== t.id).map((o) => o.face)
-        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, t.face, others))
+        const faceOf = (o: MaskTarget) => (o.guessed ? null : o.face)
+        const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o) }))
+        outlineLog.push(`#${t.id}${t.guessed ? ' (no face seen)' : ''}:`)
+        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others))
       }
       if (!cancelled) setOutlines(next)
     })()
@@ -144,6 +146,7 @@ export function PhotoTool() {
       setTargets(everyone)
       const subject = mainSubject(everyone)
       setKept(new Set(subject === null ? [] : [subject]))
+      outlineLog.push(`main subject: ${subject === null ? 'none' : `#${subject}`}`)
       if (found === null) {
         setDetection('off')
       } else {
@@ -237,6 +240,7 @@ export function PhotoTool() {
           const next = new Set(kept)
           if (next.has(hit.id)) next.delete(hit.id)
           else next.add(hit.id)
+          outlineLog.push(`tap → #${hit.id} ${next.has(hit.id) ? 'kept' : 'hidden'}`)
           setKept(next)
         }
       }

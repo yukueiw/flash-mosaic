@@ -61,6 +61,10 @@ export interface Outline {
 const crop = document.createElement('canvas')
 
 const neck = (f: FaceBox) => NECK.map((k) => ({ x: f.x + f.width / 2, y: f.y + f.height * (0.5 + k) }))
+// Without a seen face (back to the camera, face hidden) a guessed head can be
+// far off, so point at the middle of the body box instead.
+const middle = (b: FaceBox) => [0.35, 0.5].map((k) => ({ x: b.x + b.width / 2, y: b.y + b.height * k }))
+const prompt = (body: FaceBox, face: FaceBox | null) => (face ? neck(face) : middle(body))
 
 /**
  * The outline of the person in `box`, kept apart from `others` (everyone else
@@ -72,8 +76,8 @@ export async function outlinePerson(
   width: number,
   height: number,
   box: FaceBox,
-  face: FaceBox,
-  others: FaceBox[] = [],
+  face: FaceBox | null,
+  others: { body: FaceBox; face: FaceBox | null }[] = [],
 ): Promise<Outline> {
   const x = Math.max(0, box.x - box.width * PAD)
   const y = Math.max(0, box.y - box.height * PAD)
@@ -82,7 +86,9 @@ export async function outlinePerson(
   const rect = { x, y, width: x2 - x, height: y2 - y }
   const sw = rect.width * width
   const sh = rect.height * height
-  const k = Math.min(1, CROP_EDGE / Math.max(sw, sh))
+  // Always scale the crop to the model's working size, up as well as down:
+  // a person only 100 px tall in a small photo is too small to outline well.
+  const k = CROP_EDGE / Math.max(sw, sh)
   const cw = Math.max(8, Math.round(sw * k))
   const ch = Math.max(8, Math.round(sh * k))
 
@@ -94,12 +100,12 @@ export async function outlinePerson(
     // Image coords -> crop coords; points outside the crop are dropped.
     const toCrop = (p: { x: number; y: number }) => ({ x: (p.x - rect.x) / rect.width, y: (p.y - rect.y) / rect.height })
     const inside = (p: { x: number; y: number }) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
-    const onNeck = neck(face).map(toCrop).filter(inside)
+    const onNeck = prompt(box, face).map(toCrop).filter(inside)
     const positive = onNeck.length > 0 ? onNeck : [toCrop({ x: box.x + box.width / 2, y: box.y + box.height / 2 })]
     const strokes = [
       { brushMode: POSITIVE, point: positive, isCompleted: true },
       ...others
-        .map((o) => neck(o).map(toCrop).filter(inside))
+        .map((o) => prompt(o.body, o.face).map(toCrop).filter(inside))
         .filter((pts) => pts.length > 0)
         .map((point) => ({ brushMode: NEGATIVE, point, isCompleted: true })),
     ]
