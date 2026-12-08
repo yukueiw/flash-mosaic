@@ -1,43 +1,45 @@
-// SlimSAM (Apache-2.0; a pruned Segment Anything) run with ONNX Runtime Web.
-// Given a box around one person, plus points on the people next to them, it
-// cuts out that person far more cleanly than MagicTouch. Model and runtime are
-// served from this site (see scripts/setup-assets.mjs); nothing is fetched
-// from anywhere else.
+// MobileSAM (Apache-2.0; a phone-sized Segment Anything) run with ONNX
+// Runtime Web. Given a box around one person, a point on their face when one
+// was seen, and points on the people next to them, it cuts out that person.
+// Model and runtime are served from this site (see scripts/setup-assets.mjs);
+// nothing is fetched from anywhere else.
 import * as ort from 'onnxruntime-web/wasm'
 
-const ENCODER = '/models/slimsam_encoder.onnx'
-const DECODER = '/models/slimsam_decoder.onnx'
+const ENCODER = '/models/mobilesam_encoder.onnx'
+const DECODER = '/models/mobilesam_decoder.onnx'
 const SIZE = 1024
-const MEAN = [0.485, 0.456, 0.406]
-const STD = [0.229, 0.224, 0.225]
+// Used only if the encoder wants SAM's normalized, padded square input.
+const MEAN = [123.675, 116.28, 103.53]
+const STD = [58.395, 57.12, 57.375]
 
 interface Sam {
   encoder: ort.InferenceSession
   decoder: ort.InferenceSession
+  /** 'hwc': the encoder takes the resized picture as 0..255 pixels and normalizes itself. */
+  layout: 'hwc' | 'chw'
+  /** The encoder wants a full 1024 square (fixed input size) rather than any size. */
+  square: boolean
 }
 
 let samPromise: Promise<Sam | null> | null = null
-let lastError = ''
-
-export function samStatus(): string {
-  return lastError
-}
 
 function getSam(log: (line: string) => void): Promise<Sam | null> {
   samPromise ??= (async () => {
     try {
-      // Single thread: threads need cross-origin isolation headers, and one
-      // photo at a time does not need them.
+      // Single thread: threads need cross-origin isolation headers.
       ort.env.wasm.numThreads = 1
       ort.env.wasm.wasmPaths = { wasm: '/ort/ort-wasm-simd-threaded.wasm' }
       const options: ort.InferenceSession.SessionOptions = { executionProviders: ['wasm'] }
       const encoder = await ort.InferenceSession.create(ENCODER, options)
       const decoder = await ort.InferenceSession.create(DECODER, options)
-      log(`sam: loaded (encoder in ${encoder.inputNames.join(',')} out ${encoder.outputNames.join(',')}; decoder in ${decoder.inputNames.join(',')} out ${decoder.outputNames.join(',')})`)
-      return { encoder, decoder }
+      const meta = encoder.inputMetadata[0]
+      const shape = meta && 'shape' in meta ? meta.shape : []
+      const layout = shape.length === 4 ? 'chw' : 'hwc'
+      const square = layout === 'chw' || (shape.length === 3 && shape[0] === SIZE && shape[1] === SIZE)
+      log(`sam: loaded (encoder ${encoder.inputNames[0]} [${shape.join(',')}] → ${layout}${square ? ', square' : ''})`)
+      return { encoder, decoder, layout, square }
     } catch (err) {
-      lastError = String(err).slice(0, 160)
-      log(`sam: failed to load (${lastError})`)
+      log(`sam: failed to load (${String(err).slice(0, 160)})`)
       return null
     }
   })()
@@ -46,23 +48,35 @@ function getSam(log: (line: string) => void): Promise<Sam | null> {
 
 const work = document.createElement('canvas')
 
-/** The picture as SAM wants it: longest side 1024, normalized, padded, CHW. */
-function toPixels(image: HTMLCanvasElement): { tensor: ort.Tensor; scale: number } {
+/** The crop as the encoder wants it, and the scale from crop pixels to the 1024 frame. */
+function toInput(image: HTMLCanvasElement, { layout, square }: Sam): { tensor: ort.Tensor; scale: number } {
   const scale = SIZE / Math.max(image.width, image.height)
   const w = Math.round(image.width * scale)
   const h = Math.round(image.height * scale)
-  work.width = SIZE
-  work.height = SIZE
+  const cw = square ? SIZE : w
+  const ch = square ? SIZE : h
+  work.width = cw
+  work.height = ch
   const ctx = work.getContext('2d', { willReadFrequently: true })!
-  ctx.clearRect(0, 0, SIZE, SIZE)
+  ctx.clearRect(0, 0, cw, ch)
   ctx.drawImage(image, 0, 0, w, h)
-  const rgba = ctx.getImageData(0, 0, SIZE, SIZE).data
-  const data = new Float32Array(3 * SIZE * SIZE)
+  const rgba = ctx.getImageData(0, 0, cw, ch).data
+  if (layout === 'hwc') {
+    const data = new Float32Array(cw * ch * 3)
+    for (let i = 0; i < cw * ch; i++) {
+      data[i * 3] = rgba[i * 4]
+      data[i * 3 + 1] = rgba[i * 4 + 1]
+      data[i * 3 + 2] = rgba[i * 4 + 2]
+    }
+    return { tensor: new ort.Tensor('float32', data, [ch, cw, 3]), scale }
+  }
+  // Normalized, zero-padded to the bottom right, channels first.
   const plane = SIZE * SIZE
+  const data = new Float32Array(3 * plane)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * SIZE + x
-      for (let c = 0; c < 3; c++) data[c * plane + i] = (rgba[i * 4 + c] / 255 - MEAN[c]) / STD[c]
+      for (let c = 0; c < 3; c++) data[c * plane + i] = (rgba[i * 4 + c] - MEAN[c]) / STD[c]
     }
   }
   return { tensor: new ort.Tensor('float32', data, [1, 3, SIZE, SIZE]), scale }
@@ -86,53 +100,35 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
   if (!sam) return null
   try {
     const started = performance.now()
-    const { tensor, scale } = toPixels(crop)
+    const { tensor, scale } = toInput(crop, sam)
     const encoded = await sam.encoder.run({ [sam.encoder.inputNames[0]]: tensor })
+    const embeddings = encoded[sam.encoder.outputNames[0]]
+    const encodedAt = performance.now()
 
-    // Points in the 1024 frame. Boxes go in as SAM's two corner points (labels
-    // 2 and 3) unless this export takes boxes separately.
-    const takesBoxes = sam.decoder.inputNames.includes('input_boxes')
-    const pts: [number, number, number][] = []
-    if (!takesBoxes) {
-      pts.push([prompt.box.x1, prompt.box.y1, 2], [prompt.box.x2, prompt.box.y2, 3])
-    }
-    for (const p of prompt.include) pts.push([p.x, p.y, 1])
-    for (const p of prompt.exclude) pts.push([p.x, p.y, 0])
-    if (pts.length === 0) pts.push([(prompt.box.x1 + prompt.box.x2) / 2, (prompt.box.y1 + prompt.box.y2) / 2, 1])
-
-    const feeds: Record<string, ort.Tensor> = {}
-    for (const name of sam.decoder.inputNames) {
-      if (name === 'input_points') {
-        feeds[name] = new ort.Tensor('float32', Float32Array.from(pts.flatMap(([x, y]) => [x * scale, y * scale])), [1, 1, pts.length, 2])
-      } else if (name === 'input_labels') {
-        feeds[name] = new ort.Tensor('int64', BigInt64Array.from(pts.map(([, , l]) => BigInt(l))), [1, 1, pts.length])
-      } else if (name === 'input_boxes') {
-        const b = prompt.box
-        feeds[name] = new ort.Tensor('float32', Float32Array.from([b.x1, b.y1, b.x2, b.y2].map((v) => v * scale)), [1, 1, 4])
-      } else if (encoded[name]) {
-        feeds[name] = encoded[name]
-      } else {
-        throw new Error(`decoder wants ${name}, which the encoder does not give`)
-      }
-    }
-    const out = await sam.decoder.run(feeds)
-    const masks = out.pred_masks ?? out[sam.decoder.outputNames.find((n) => out[n].dims.length >= 4) ?? '']
-    const scores = out.iou_scores ?? out[sam.decoder.outputNames.find((n) => n !== 'pred_masks') ?? '']
-    if (!masks) throw new Error('no masks in the output')
-
-    // Masks are [.., k, mh, mw] logits over the padded 1024 square; take the
-    // candidate SAM itself rates best.
-    const dims = masks.dims
-    const mh = dims[dims.length - 2]
-    const mw = dims[dims.length - 1]
-    const k = dims[dims.length - 3] ?? 1
-    const s = scores ? (scores.data as Float32Array) : new Float32Array(k)
-    let best = 0
-    for (let i = 1; i < k; i++) if (s[i] > s[best]) best = i
-    const logits = (masks.data as Float32Array).subarray(best * mh * mw, (best + 1) * mh * mw)
-
-    const mask = toCanvas(logits, mw, mh, (crop.width * scale) / SIZE, (crop.height * scale) / SIZE, crop.width, crop.height)
-    log(`  sam: ${pts.length} points, score ${s[best]?.toFixed(2) ?? '?'}, ${Math.round(performance.now() - started)} ms`)
+    // SAM's prompt format: box corners are labels 2 and 3, a point on the
+    // person is 1, a point on someone else is 0. Coordinates in the 1024 frame.
+    const b = prompt.box
+    const pts: [number, number, number][] = [
+      [b.x1, b.y1, 2],
+      [b.x2, b.y2, 3],
+      ...prompt.include.map((p): [number, number, number] => [p.x, p.y, 1]),
+      ...prompt.exclude.map((p): [number, number, number] => [p.x, p.y, 0]),
+    ]
+    const out = await sam.decoder.run({
+      image_embeddings: embeddings,
+      point_coords: new ort.Tensor('float32', Float32Array.from(pts.flatMap(([x, y]) => [x * scale, y * scale])), [1, pts.length, 2]),
+      point_labels: new ort.Tensor('float32', Float32Array.from(pts.map(([, , l]) => l)), [1, pts.length]),
+      mask_input: new ort.Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]),
+      has_mask_input: new ort.Tensor('float32', new Float32Array([0]), [1]),
+      // Masks come back at this size: the crop's own.
+      orig_im_size: new ort.Tensor('float32', new Float32Array([crop.height, crop.width]), [2]),
+    })
+    const masks = out.masks
+    const score = (out.iou_predictions?.data as Float32Array | undefined)?.[0]
+    const mask = toCanvas(masks.data as Float32Array, masks.dims[3], masks.dims[2])
+    log(
+      `  sam: ${pts.length} points, score ${score?.toFixed(2) ?? '?'}, encode ${Math.round(encodedAt - started)} ms, decode ${Math.round(performance.now() - encodedAt)} ms${mask ? '' : ', empty'}`,
+    )
     return mask
   } catch (err) {
     log(`  sam failed (${String(err).slice(0, 160)})`)
@@ -140,39 +136,21 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
   }
 }
 
-/**
- * Low-res logits to a crop-sized mask: scale up smoothly, then cut at 50%, so
- * edges follow the curve instead of showing the model's grid.
- */
-function toCanvas(logits: Float32Array, mw: number, mh: number, fx: number, fy: number, cw: number, ch: number): HTMLCanvasElement | null {
-  const small = document.createElement('canvas')
-  small.width = mw
-  small.height = mh
-  const sctx = small.getContext('2d')!
-  const img = sctx.createImageData(mw, mh)
-  for (let i = 0; i < logits.length; i++) {
-    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = 255
-    img.data[i * 4 + 3] = Math.round(255 / (1 + Math.exp(-logits[i])))
-  }
-  sctx.putImageData(img, 0, 0)
-
-  const big = document.createElement('canvas')
-  big.width = cw
-  big.height = ch
-  const ctx = big.getContext('2d', { willReadFrequently: true })!
-  ctx.imageSmoothingEnabled = true
-  ctx.imageSmoothingQuality = 'high'
-  // Only the part of the square the crop filled (the rest is padding).
-  ctx.drawImage(small, 0, 0, mw * fx, mh * fy, 0, 0, cw, ch)
-  const px = ctx.getImageData(0, 0, cw, ch)
+/** Logits at crop size to a white-on-transparent mask; null if almost empty or almost everything. */
+function toCanvas(logits: Float32Array, w: number, h: number): HTMLCanvasElement | null {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const ctx = c.getContext('2d')!
+  const img = ctx.createImageData(w, h)
   let count = 0
-  for (let i = 3; i < px.data.length; i += 4) {
-    const on = px.data[i] >= 128
-    px.data[i] = on ? 255 : 0
-    if (on) count++
+  for (let i = 0; i < w * h; i++) {
+    if (logits[i] <= 0) continue
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
+    count++
   }
-  const share = count / (cw * ch)
+  const share = count / (w * h)
   if (share < 0.02 || share > 0.97) return null
-  ctx.putImageData(px, 0, 0)
-  return big
+  ctx.putImageData(img, 0, 0)
+  return c
 }

@@ -85,11 +85,12 @@ export function buildTargets(
 export function mainSubject(targets: MaskTarget[]): number | null {
   let best: MaskTarget | null = null
   let bestScore = -Infinity
-  for (const t of targets) {
+  // Someone whose face was actually seen beats anyone whose head is a guess.
+  const seen = targets.filter((t) => !t.guessed)
+  for (const t of seen.length > 0 ? seen : targets) {
     const c = center(t.body)
     const offCenter = Math.hypot(c.x - 0.5, (c.y - 0.5) * 0.5)
-    // A guessed head is a rough size; a face actually seen is the better sign of a subject.
-    const score = Math.sqrt(t.face.width * t.face.height) * (1 - offCenter) * (t.guessed ? 0.5 : 1)
+    const score = Math.sqrt(t.face.width * t.face.height) * (1 - offCenter)
     if (score > bestScore) {
       best = t
       bestScore = score

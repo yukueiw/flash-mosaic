@@ -12,7 +12,7 @@ import { samOutline } from './sam'
 // person we want and down the middle of everyone else nearby, so people who
 // touch or overlap come out as separate outlines.
 // The model looks at a small picture; a crop bigger than this only costs time.
-const CROP_EDGE = 768
+const CROP_EDGE = 1024
 // Room around the person box, so arms and hair at the edge are not cut off.
 const PAD = 0.15
 // Points down a person's middle, as fractions of their box height: head, chest, belly, hips.
