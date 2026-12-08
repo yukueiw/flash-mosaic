@@ -161,9 +161,14 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, outline: Outline, 
   const ry = Math.round(outline.rect.y * H)
   const rw = Math.max(1, Math.round(outline.rect.width * W))
   const rh = Math.max(1, Math.round(outline.rect.height * H))
-  tint.width = rw
-  tint.height = rh
+  // Grow the scratch canvas only when needed; reallocating per person adds up on phones.
+  if (tint.width < rw || tint.height < rh) {
+    tint.width = Math.max(tint.width, rw)
+    tint.height = Math.max(tint.height, rh)
+  }
   const t = tint.getContext('2d')!
+  t.globalCompositeOperation = 'source-over'
+  t.clearRect(0, 0, rw, rh)
   t.imageSmoothingEnabled = true
   const grow = Math.max(1.5, Math.min(rw, rh) * 0.008)
   for (const [dx, dy] of [[0, 0], [grow, 0], [-grow, 0], [0, grow], [0, -grow]]) t.drawImage(outline.mask, dx, dy, rw, rh)
@@ -171,7 +176,7 @@ export function drawSilhouette(ctx: CanvasRenderingContext2D, outline: Outline, 
   t.fillStyle = color
   t.fillRect(0, 0, rw, rh)
   ctx.globalCompositeOperation = op
-  ctx.drawImage(tint, rx, ry)
+  ctx.drawImage(tint, 0, 0, rw, rh, rx, ry, rw, rh)
   ctx.globalCompositeOperation = 'source-over'
 }
 
@@ -188,9 +193,12 @@ export function applyMask(
   if (style === 'silhouette') {
     // Paint on a separate layer: people further back first, so nearer ones sit
     // on top, then cut the kept people out so no color ever lands on them.
-    layer.width = ctx.canvas.width
-    layer.height = ctx.canvas.height
+    if (layer.width !== ctx.canvas.width || layer.height !== ctx.canvas.height) {
+      layer.width = ctx.canvas.width
+      layer.height = ctx.canvas.height
+    }
     const l = layer.getContext('2d')!
+    l.clearRect(0, 0, layer.width, layer.height)
     const byArea = (a: MaskTarget, b: MaskTarget) => a.body.width * a.body.height - b.body.width * b.body.height
     for (const t of [...hidden].sort(byArea)) {
       const o = outlines.get(t.id)

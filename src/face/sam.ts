@@ -106,7 +106,7 @@ export async function samOutline(
   log: (line: string) => void,
   /** Same key as the previous call: the crop is unchanged, reuse its encoding. */
   key = '',
-): Promise<HTMLCanvasElement | null> {
+): Promise<SamMask | null> {
   const sam = await getSam(log)
   if (!sam) return null
   try {
@@ -116,6 +116,8 @@ export async function samOutline(
       const { tensor, scale } = toInput(crop, sam)
       const encoded = await sam.encoder.run({ [sam.encoder.inputNames[0]]: tensor })
       shared = { key, embeddings: encoded[sam.encoder.outputNames[0]], scale, guide: grayOf(crop) }
+      // Free the previous crop's encoding before keeping a new one.
+      if (lastCrop && lastCrop !== shared) lastCrop.embeddings.dispose()
       lastCrop = key ? shared : null
     }
     const { embeddings, scale, guide } = shared
@@ -166,6 +168,7 @@ export async function samOutline(
       const smoothed = smooth(out.masks.data as Float32Array, mw, mh, 3, buf('cand', mw * mh))
       const made = measure(smoothed, mw, mh, b)
       if (!made) {
+        for (const t of Object.values(out)) t.dispose()
         notes.push(`${name} empty`)
         continue
       }
@@ -184,6 +187,7 @@ export async function samOutline(
         best = { name, rank, w: mw, h: mh }
         buf('best', mw * mh).set(smoothed)
       }
+      for (const t of Object.values(out)) t.dispose()
     }
     log(`  sam: encode ${Math.round(encodedAt - started)} ms, ${notes.join(', ')} → ${best?.name ?? 'none'}`)
     if (!best) return null
@@ -229,18 +233,57 @@ function measure(logits: Float32Array, w: number, h: number, box: Prompt['box'])
   return { inBox, covers }
 }
 
-/** Logits to a white-on-transparent canvas. */
-function toMask(logits: Float32Array, w: number, h: number): HTMLCanvasElement {
+/**
+ * Logits to a white-on-transparent canvas just big enough for the mask, and
+ * where it sits in the crop: a small person in a big shared crop keeps a
+ * small canvas, not a crop-sized one (canvas memory is tight on iPhone).
+ */
+function toMask(logits: Float32Array, w: number, h: number): SamMask {
+  let x1 = w
+  let y1 = h
+  let x2 = -1
+  let y2 = -1
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (logits[y * w + x] <= 0) continue
+      if (x < x1) x1 = x
+      if (x > x2) x2 = x
+      if (y < y1) y1 = y
+      if (y > y2) y2 = y
+    }
+  }
+  // A few pixels of margin: the drawing grows the shape slightly.
+  const m = 3
+  x1 = Math.max(0, x1 - m)
+  y1 = Math.max(0, y1 - m)
+  x2 = Math.min(w - 1, x2 + m)
+  y2 = Math.min(h - 1, y2 + m)
+  const cw = Math.max(1, x2 - x1 + 1)
+  const ch = Math.max(1, y2 - y1 + 1)
   const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
+  c.width = cw
+  c.height = ch
   const ctx = c.getContext('2d')!
-  const img = ctx.createImageData(w, h)
-  for (let i = 0; i < w * h; i++) {
-    if (logits[i] > 0) img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
+  const img = ctx.createImageData(cw, ch)
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      if (logits[(y + y1) * w + x + x1] > 0) {
+        const i = (y * cw + x) * 4
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = img.data[i + 3] = 255
+      }
+    }
   }
   ctx.putImageData(img, 0, 0)
-  return c
+  return { canvas: c, x: x1 / w, y: y1 / h, width: cw / w, height: ch / h }
+}
+
+/** A mask canvas and where it sits in the crop (0..1). */
+export interface SamMask {
+  canvas: HTMLCanvasElement
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 /** Box blur of radius r, horizontal then vertical. */

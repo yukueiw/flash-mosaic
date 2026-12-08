@@ -113,9 +113,13 @@ export function PhotoTool() {
     // MASK goes on a second canvas over the filtered photo, the one that is saved.
     const out = maskCanvasRef.current
     if (out && masking && !comparing) {
-      out.width = renderer.canvas.width
-      out.height = renderer.canvas.height
+      // Resizing a canvas reallocates it (tens of MB for a phone photo); only when the size changes.
+      if (out.width !== renderer.canvas.width || out.height !== renderer.canvas.height) {
+        out.width = renderer.canvas.width
+        out.height = renderer.canvas.height
+      }
       const ctx = out.getContext('2d')!
+      ctx.clearRect(0, 0, out.width, out.height)
       ctx.drawImage(renderer.canvas, 0, 0)
       applyMask(ctx, maskStyle, targets, kept, outlines)
       // ?debug=1: each person's box and number, to see what the models were given.

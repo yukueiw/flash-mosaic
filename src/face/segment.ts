@@ -159,7 +159,18 @@ async function outlineOne(
     log,
     region ? `${imageId(image)}:${x},${y},${x2},${y2}` : '',
   )
-  if (viaSam) return { rect, mask: viaSam }
+  if (viaSam) {
+    // The mask canvas covers only the person; place it within the crop.
+    return {
+      rect: {
+        x: rect.x + viaSam.x * rect.width,
+        y: rect.y + viaSam.y * rect.height,
+        width: viaSam.width * rect.width,
+        height: viaSam.height * rect.height,
+      },
+      mask: viaSam.canvas,
+    }
+  }
 
   const model = await getSegmenter()
   if (model) {
