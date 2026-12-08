@@ -153,7 +153,8 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
       // A mask that covers someone else's prompt points has grabbed that
       // person instead (boxes of people close together overlap).
       const grabbed = prompt.exclude.filter((p) => made.covers(p.x, p.y)).length
-      const rank = score * Math.min(1, fill / 0.3) * 0.4 ** grabbed
+      // People fill about half their box or more; below that, rank down in proportion.
+      const rank = score * Math.min(1, fill / 0.5) * 0.4 ** grabbed
       notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%${grabbed ? ` ✗${grabbed}` : ''}`)
       if (!best || rank > best.rank) best = { name, mask: made.canvas, score, fill, rank }
     }
@@ -181,6 +182,9 @@ function toCanvas(
   c.height = h
   const ctx = c.getContext('2d')!
   const img = ctx.createImageData(w, h)
+  // Where SAM is unsure its logits flicker around zero in a fine grid, which
+  // shows as dotted holes; averaging over a small window removes them.
+  logits = smooth(logits, w, h, 3)
   let count = 0
   let inBox = 0
   for (let y = 0; y < h; y++) {
@@ -202,4 +206,29 @@ function toCanvas(
     return px >= 0 && py >= 0 && px < w && py < h && logits[py * w + px] > 0
   }
   return { canvas: c, inBox, covers }
+}
+
+/** Box blur of radius r, horizontal then vertical. */
+function smooth(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const tmp = new Float32Array(src.length)
+  const out = new Float32Array(src.length)
+  const n = 2 * r + 1
+  for (let y = 0; y < h; y++) {
+    const row = y * w
+    let sum = 0
+    for (let x = -r; x <= r; x++) sum += src[row + Math.min(w - 1, Math.max(0, x))]
+    for (let x = 0; x < w; x++) {
+      tmp[row + x] = sum / n
+      sum += src[row + Math.min(w - 1, x + r + 1)] - src[row + Math.max(0, x - r)]
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let sum = 0
+    for (let y = -r; y <= r; y++) sum += tmp[Math.min(h - 1, Math.max(0, y)) * w + x]
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = sum / n
+      sum += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x]
+    }
+  }
+  return out
 }
