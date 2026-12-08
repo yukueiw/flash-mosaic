@@ -89,6 +89,15 @@ async function outlineOne(
   face: FaceBox | null,
   others: { body: FaceBox; face: FaceBox | null }[] = [],
 ): Promise<Outline> {
+  // The people model sometimes boxes only the head and shoulders of someone
+  // standing in a crowd. With a seen face, make room for a whole body below it.
+  if (face && box.y + box.height < face.y + face.height * 4) {
+    const bottom = Math.min(1, face.y + face.height * 8)
+    const left = Math.max(0, Math.min(box.x, face.x - face.width * 1.8))
+    const right = Math.min(1, Math.max(box.x + box.width, face.x + face.width * 2.8))
+    box = { x: left, y: Math.min(box.y, face.y), width: right - left, height: bottom - Math.min(box.y, face.y) }
+    log('  box extended below the face')
+  }
   const x = Math.max(0, box.x - box.width * PAD)
   const y = Math.max(0, box.y - box.height * PAD)
   const x2 = Math.min(1, box.x + box.width * (1 + PAD))

@@ -86,6 +86,20 @@ export function PhotoTool() {
       const ctx = out.getContext('2d')!
       ctx.drawImage(renderer.canvas, 0, 0)
       applyMask(ctx, maskStyle, targets, kept, outlines)
+      // ?debug=1: each person's box and number, to see what the models were given.
+      if (DEBUG) {
+        ctx.lineWidth = Math.max(2, out.width / 300)
+        ctx.font = `${Math.round(out.width / 25)}px sans-serif`
+        for (const t of targets) {
+          ctx.strokeStyle = ctx.fillStyle = '#E00'
+          ctx.strokeRect(t.body.x * out.width, t.body.y * out.height, t.body.width * out.width, t.body.height * out.height)
+          ctx.fillText(`#${t.id}`, t.body.x * out.width + 6, t.body.y * out.height + out.width / 22)
+          if (!t.guessed) {
+            ctx.strokeStyle = '#0A0'
+            ctx.strokeRect(t.face.x * out.width, t.face.y * out.height, t.face.width * out.width, t.face.height * out.height)
+          }
+        }
+      }
     }
   }, [hasImage, filter, strength, comparing, faces, masking, maskStyle, targets, kept, outlines])
 
