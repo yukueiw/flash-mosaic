@@ -5,6 +5,7 @@ const POSITIVE = 1 as BrushMode
 const NEGATIVE = 2 as BrushMode
 import type { FaceBox } from '../engine/renderer'
 import { getFileset } from './detector'
+import { samOutline } from './sam'
 
 // MagicTouch v2 (Google MediaPipe, Apache-2.0): given strokes saying "this"
 // and "not this", it cuts out one object. We stroke down the middle of the
@@ -92,14 +93,30 @@ export async function outlinePerson(
   const cw = Math.max(8, Math.round(sw * k))
   const ch = Math.max(8, Math.round(sh * k))
 
+  crop.width = cw
+  crop.height = ch
+  crop.getContext('2d')!.drawImage(image, x * width, y * height, sw, sh, 0, 0, cw, ch)
+  // Image coords -> crop coords (0..1); points outside the crop are dropped.
+  const toCrop = (p: { x: number; y: number }) => ({ x: (p.x - rect.x) / rect.width, y: (p.y - rect.y) / rect.height })
+  const inside = (p: { x: number; y: number }) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
+  const px = (p: { x: number; y: number }) => ({ x: p.x * cw, y: p.y * ch })
+
+  // SlimSAM first: a box around the person is a much clearer prompt than strokes.
+  const tl = px(toCrop({ x: box.x, y: box.y }))
+  const br = px(toCrop({ x: box.x + box.width, y: box.y + box.height }))
+  const viaSam = await samOutline(
+    crop,
+    {
+      box: { x1: tl.x, y1: tl.y, x2: br.x, y2: br.y },
+      include: face ? [px(toCrop({ x: face.x + face.width / 2, y: face.y + face.height / 2 }))].filter((p) => p.x >= 0 && p.y >= 0 && p.x <= cw && p.y <= ch) : [],
+      exclude: others.flatMap((o) => prompt(o.body, o.face).map(toCrop).filter(inside).map(px)),
+    },
+    log,
+  )
+  if (viaSam) return { rect, mask: viaSam }
+
   const model = await getSegmenter()
   if (model) {
-    crop.width = cw
-    crop.height = ch
-    crop.getContext('2d')!.drawImage(image, x * width, y * height, sw, sh, 0, 0, cw, ch)
-    // Image coords -> crop coords; points outside the crop are dropped.
-    const toCrop = (p: { x: number; y: number }) => ({ x: (p.x - rect.x) / rect.width, y: (p.y - rect.y) / rect.height })
-    const inside = (p: { x: number; y: number }) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
     const onNeck = prompt(box, face).map(toCrop).filter(inside)
     const positive = onNeck.length > 0 ? onNeck : [toCrop({ x: box.x + box.width / 2, y: box.y + box.height / 2 })]
     const strokes = [

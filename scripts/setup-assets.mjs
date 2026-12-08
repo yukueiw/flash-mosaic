@@ -4,6 +4,9 @@
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 
 const WASM_SRC = 'node_modules/@mediapipe/tasks-vision/wasm'
+// ONNX Runtime Web (MIT), for SlimSAM. Served from here, never from its CDN.
+const ORT_WASM = 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm'
+const ORT_DST = 'public/ort'
 const WASM_DST = 'public/mediapipe'
 const MODEL_DIR = 'public/models'
 
@@ -22,6 +25,16 @@ const MODELS = [
     // Cuts out one person, kept apart from the people around them, for the silhouette style.
     file: 'interactive_segmentation.task',
     url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task',
+  },
+  {
+    // SlimSAM (Apache-2.0), a pruned Segment Anything: cuts out one person from
+    // a box around them. 8-bit versions, about 14 MB together.
+    file: 'slimsam_encoder.onnx',
+    url: 'https://huggingface.co/Xenova/slimsam-77-uniform/resolve/main/onnx/vision_encoder_quantized.onnx',
+  },
+  {
+    file: 'slimsam_decoder.onnx',
+    url: 'https://huggingface.co/Xenova/slimsam-77-uniform/resolve/main/onnx/prompt_encoder_mask_decoder_quantized.onnx',
   },
   {
     // The first version of the same model, used if the one above is missing.
@@ -43,6 +56,9 @@ const MODELS = [
 
 cpSync(WASM_SRC, WASM_DST, { recursive: true })
 console.log('[assets] MediaPipe wasm copied')
+mkdirSync(ORT_DST, { recursive: true })
+cpSync(ORT_WASM, `${ORT_DST}/ort-wasm-simd-threaded.wasm`)
+console.log('[assets] ONNX Runtime wasm copied')
 mkdirSync(MODEL_DIR, { recursive: true })
 
 for (const { file, url } of MODELS) {
