@@ -100,10 +100,36 @@ export function mainSubject(targets: MaskTarget[]): number | null {
 }
 
 /** The target under a point (0..1 coords), smallest first so people in front win. */
-export function targetAt(targets: MaskTarget[], x: number, y: number): MaskTarget | null {
+export function targetAt(targets: MaskTarget[], x: number, y: number, outlines?: Map<number, Outline>): MaskTarget | null {
+  // With outlines, the person actually drawn under the finger wins: boxes of
+  // people who stand close overlap a lot, so a box alone picks the wrong one.
+  if (outlines) {
+    const drawn = targets.filter((t) => {
+      const o = outlines.get(t.id)
+      return o ? maskCovers(o, x, y) : false
+    })
+    if (drawn.length > 0) return drawn.sort((a, b) => a.body.width * a.body.height - b.body.width * b.body.height)[0]
+  }
   const hits = targets.filter((t) => x >= t.body.x && x <= t.body.x + t.body.width && y >= t.body.y && y <= t.body.y + t.body.height)
   hits.sort((a, b) => a.body.width * a.body.height - b.body.width * b.body.height)
   return hits[0] ?? null
+}
+
+const probe = document.createElement('canvas')
+
+/** True when the outline covers the point (0..1 image coords), with a little slack. */
+function maskCovers(o: Outline, x: number, y: number): boolean {
+  const u = (x - o.rect.x) / o.rect.width
+  const v = (y - o.rect.y) / o.rect.height
+  if (u < 0 || u > 1 || v < 0 || v > 1) return false
+  const r = 4
+  probe.width = probe.height = r * 2 + 1
+  const ctx = probe.getContext('2d', { willReadFrequently: true })!
+  ctx.clearRect(0, 0, probe.width, probe.height)
+  ctx.drawImage(o.mask, -(u * o.mask.width - r), -(v * o.mask.height - r))
+  const data = ctx.getImageData(0, 0, probe.width, probe.height).data
+  for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true
+  return false
 }
 
 const tint = document.createElement('canvas')

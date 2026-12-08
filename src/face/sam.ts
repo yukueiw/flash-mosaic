@@ -12,6 +12,8 @@ const SIZE = 1024
 const MEAN = [123.675, 116.28, 103.53]
 const STD = [58.395, 57.12, 57.375]
 
+type Pt = [number, number, number]
+
 interface Sam {
   encoder: ort.InferenceSession
   decoder: ort.InferenceSession
@@ -107,28 +109,53 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
 
     // SAM's prompt format: box corners are labels 2 and 3, a point on the
     // person is 1, a point on someone else is 0. Coordinates in the 1024 frame.
+    // The decoder is cheap next to the encoder, so try a few prompts and keep
+    // the best: a face point can pull SAM to "just the head", and points on
+    // others can bite into this person where they overlap.
     const b = prompt.box
-    const pts: [number, number, number][] = [
+    const corners: Pt[] = [
       [b.x1, b.y1, 2],
       [b.x2, b.y2, 3],
-      ...prompt.include.map((p): [number, number, number] => [p.x, p.y, 1]),
-      ...prompt.exclude.map((p): [number, number, number] => [p.x, p.y, 0]),
     ]
-    const out = await sam.decoder.run({
-      image_embeddings: embeddings,
-      point_coords: new ort.Tensor('float32', Float32Array.from(pts.flatMap(([x, y]) => [x * scale, y * scale])), [1, pts.length, 2]),
-      point_labels: new ort.Tensor('float32', Float32Array.from(pts.map(([, , l]) => l)), [1, pts.length]),
-      mask_input: new ort.Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]),
-      has_mask_input: new ort.Tensor('float32', new Float32Array([0]), [1]),
-      // Masks come back at this size: the crop's own.
-      orig_im_size: new ort.Tensor('float32', new Float32Array([crop.height, crop.width]), [2]),
-    })
-    const masks = out.masks
-    const score = (out.iou_predictions?.data as Float32Array | undefined)?.[0]
-    const mask = toCanvas(masks.data as Float32Array, masks.dims[3], masks.dims[2])
-    log(
-      `  sam: ${pts.length} points, score ${score?.toFixed(2) ?? '?'}, encode ${Math.round(encodedAt - started)} ms, decode ${Math.round(performance.now() - encodedAt)} ms${mask ? '' : ', empty'}`,
-    )
+    const inc = prompt.include.map((p): Pt => [p.x, p.y, 1])
+    const exc = prompt.exclude.map((p): Pt => [p.x, p.y, 0])
+    const variants: [string, Pt[]][] = [
+      ['box', corners],
+      ['box-others', [...corners, ...exc]],
+      ['box-face-others', [...corners, ...inc, ...exc]],
+    ]
+    const tried = new Set<string>()
+    const boxArea = Math.max(1, (b.x2 - b.x1) * (b.y2 - b.y1))
+    let best: { name: string; mask: HTMLCanvasElement; score: number; fill: number; rank: number } | null = null
+    const notes: string[] = []
+    for (const [name, pts] of variants) {
+      const key = JSON.stringify(pts)
+      if (tried.has(key)) continue
+      tried.add(key)
+      const out = await sam.decoder.run({
+        image_embeddings: embeddings,
+        point_coords: new ort.Tensor('float32', Float32Array.from(pts.flatMap(([x, y]) => [x * scale, y * scale])), [1, pts.length, 2]),
+        point_labels: new ort.Tensor('float32', Float32Array.from(pts.map(([, , l]) => l)), [1, pts.length]),
+        mask_input: new ort.Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]),
+        has_mask_input: new ort.Tensor('float32', new Float32Array([0]), [1]),
+        // Masks come back at this size: the crop's own.
+        orig_im_size: new ort.Tensor('float32', new Float32Array([crop.height, crop.width]), [2]),
+      })
+      const score = (out.iou_predictions?.data as Float32Array | undefined)?.[0] ?? 0
+      const made = toCanvas(out.masks.data as Float32Array, out.masks.dims[3], out.masks.dims[2], b)
+      if (!made) {
+        notes.push(`${name} empty`)
+        continue
+      }
+      // A person fills a good part of their own box; a mask covering only a
+      // corner of it (a head, a hand) is the wrong answer however sure SAM is.
+      const fill = made.inBox / boxArea
+      const rank = score * Math.min(1, fill / 0.3)
+      notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%`)
+      if (!best || rank > best.rank) best = { name, mask: made.canvas, score, fill, rank }
+    }
+    log(`  sam: encode ${Math.round(encodedAt - started)} ms, ${notes.join(', ')} → ${best?.name ?? 'none'}`)
+    const mask = best?.mask ?? null
     return mask
   } catch (err) {
     log(`  sam failed (${String(err).slice(0, 160)})`)
@@ -136,21 +163,30 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
   }
 }
 
-/** Logits at crop size to a white-on-transparent mask; null if almost empty or almost everything. */
-function toCanvas(logits: Float32Array, w: number, h: number): HTMLCanvasElement | null {
+/**
+ * Logits at crop size to a white-on-transparent mask, with how many of its
+ * pixels fall inside the person's box; null if almost empty or almost everything.
+ */
+function toCanvas(logits: Float32Array, w: number, h: number, box: Prompt['box']): { canvas: HTMLCanvasElement; inBox: number } | null {
   const c = document.createElement('canvas')
   c.width = w
   c.height = h
   const ctx = c.getContext('2d')!
   const img = ctx.createImageData(w, h)
   let count = 0
-  for (let i = 0; i < w * h; i++) {
-    if (logits[i] <= 0) continue
-    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
-    count++
+  let inBox = 0
+  for (let y = 0; y < h; y++) {
+    const rowIn = y >= box.y1 && y <= box.y2
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x
+      if (logits[i] <= 0) continue
+      img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
+      count++
+      if (rowIn && x >= box.x1 && x <= box.x2) inBox++
+    }
   }
   const share = count / (w * h)
   if (share < 0.02 || share > 0.97) return null
   ctx.putImageData(img, 0, 0)
-  return c
+  return { canvas: c, inBox }
 }

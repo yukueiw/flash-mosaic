@@ -235,7 +235,7 @@ export function PhotoTool() {
       clearTimeout(press.timer)
       const tap = e.type === 'pointerup' && Math.hypot(e.clientX - press.px, e.clientY - press.py) < 12
       if (masking && tap) {
-        const hit = targetAt(targets, press.x, press.y)
+        const hit = targetAt(targets, press.x, press.y, maskStyle === 'silhouette' ? outlines : undefined)
         if (hit) {
           const next = new Set(kept)
           if (next.has(hit.id)) next.delete(hit.id)
