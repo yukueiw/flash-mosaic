@@ -97,8 +97,8 @@ export function PhotoTool() {
     void (async () => {
       const next = new Map(outlines)
       for (const t of missing) {
-        const others = targets.filter((o) => o.id !== t.id).map((o) => o.body)
-        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, others))
+        const others = targets.filter((o) => o.id !== t.id).map((o) => o.face)
+        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, t.face, others))
       }
       if (!cancelled) setOutlines(next)
     })()
@@ -132,8 +132,10 @@ export function PhotoTool() {
       sourceRef.current = source
 
       const found = await detectFaces(bitmap, bitmap.width, bitmap.height)
-      const people = await detectPeople(bitmap, bitmap.width, bitmap.height)
+      const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou')
       bitmap.close()
+      outlineLog.length = 0
+      outlineLog.push(`found: ${found?.length ?? 0} faces, ${people.length} people`)
       const detected: DetectedFace[] = found ?? []
       const everyone = buildTargets(people, detected, source.width, source.height)
       setTargets(everyone)

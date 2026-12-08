@@ -15,7 +15,10 @@ const CROP_EDGE = 768
 // Room around the person box, so arms and hair at the edge are not cut off.
 const PAD = 0.15
 // Points down a person's middle, as fractions of their box height: head, chest, belly, hips.
-const SPINE = [0.07, 0.25, 0.42, 0.58]
+// Prompt strokes run from the face down through the neck to the chest, in face
+// heights. That stays on the person whether they stand, kneel or lie down,
+// unlike a line down the middle of the body box.
+const NECK = [0, 0.5, 1, 1.6]
 
 /** What happened while outlining, for the ?debug=1 view. */
 export const outlineLog: string[] = []
@@ -57,7 +60,7 @@ export interface Outline {
 
 const crop = document.createElement('canvas')
 
-const spine = (b: FaceBox) => SPINE.map((f) => ({ x: b.x + b.width / 2, y: b.y + b.height * f }))
+const neck = (f: FaceBox) => NECK.map((k) => ({ x: f.x + f.width / 2, y: f.y + f.height * (0.5 + k) }))
 
 /**
  * The outline of the person in `box`, kept apart from `others` (everyone else
@@ -69,6 +72,7 @@ export async function outlinePerson(
   width: number,
   height: number,
   box: FaceBox,
+  face: FaceBox,
   others: FaceBox[] = [],
 ): Promise<Outline> {
   const x = Math.max(0, box.x - box.width * PAD)
@@ -90,10 +94,12 @@ export async function outlinePerson(
     // Image coords -> crop coords; points outside the crop are dropped.
     const toCrop = (p: { x: number; y: number }) => ({ x: (p.x - rect.x) / rect.width, y: (p.y - rect.y) / rect.height })
     const inside = (p: { x: number; y: number }) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
+    const onNeck = neck(face).map(toCrop).filter(inside)
+    const positive = onNeck.length > 0 ? onNeck : [toCrop({ x: box.x + box.width / 2, y: box.y + box.height / 2 })]
     const strokes = [
-      { brushMode: POSITIVE, point: spine(box).map(toCrop), isCompleted: true },
+      { brushMode: POSITIVE, point: positive, isCompleted: true },
       ...others
-        .map((o) => spine(o).map(toCrop).filter(inside))
+        .map((o) => neck(o).map(toCrop).filter(inside))
         .filter((pts) => pts.length > 0)
         .map((point) => ({ brushMode: NEGATIVE, point, isCompleted: true })),
     ]

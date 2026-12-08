@@ -40,7 +40,15 @@ const crop = document.createElement('canvas')
  * Landscape frames are also scanned as two overlapping halves, so people far
  * away are big enough for the model.
  */
-export async function detectPeople(image: CanvasImageSource & TexImageSource, width: number, height: number): Promise<FaceBox[]> {
+export async function detectPeople(
+  image: CanvasImageSource & TexImageSource,
+  width: number,
+  height: number,
+  // 'overlap': a box mostly inside a bigger one is the same person (video heads).
+  // 'iou': only near-identical boxes are the same person, so someone kneeling in
+  // front of a standing person stays a separate person (photo silhouettes).
+  dedupe: 'overlap' | 'iou' = 'overlap',
+): Promise<FaceBox[]> {
   const detector = await getDetector()
   if (!detector) return []
 
@@ -80,9 +88,17 @@ export async function detectPeople(image: CanvasImageSource & TexImageSource, wi
   })
   const kept: (FaceBox & { score: number })[] = []
   for (const p of believable.sort((a, b) => b.score - a.score)) {
-    if (kept.every((k) => overlapRatio(k, p) < 0.6)) kept.push(p)
+    if (kept.every((k) => (dedupe === 'iou' ? iou(k, p) < 0.5 : overlapRatio(k, p) < 0.6))) kept.push(p)
   }
   return kept.map(({ x, y, width: w, height: h }) => ({ x, y, width: w, height: h }))
+}
+
+function iou(a: FaceBox, b: FaceBox): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  if (w <= 0 || h <= 0) return 0
+  const both = w * h
+  return both / (a.width * a.height + b.width * b.height - both)
 }
 
 /**
