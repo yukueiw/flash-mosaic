@@ -141,7 +141,9 @@ export async function samOutline(
     ]
     const tried = new Set<string>()
     const boxArea = Math.max(1, (b.x2 - b.x1) * (b.y2 - b.y1))
-    let best: { name: string; mask: HTMLCanvasElement; score: number; fill: number; rank: number } | null = null
+    // Variants are ranked on the plain mask; only the winner is refined and
+    // drawn, which keeps memory low (each full-size buffer is a few MB).
+    let best: { name: string; rank: number; w: number; h: number } | null = null
     const notes: string[] = []
     for (const [name, pts] of variants) {
       const key = JSON.stringify(pts)
@@ -157,7 +159,12 @@ export async function samOutline(
         orig_im_size: new ort.Tensor('float32', new Float32Array([crop.height, crop.width]), [2]),
       })
       const score = (out.iou_predictions?.data as Float32Array | undefined)?.[0] ?? 0
-      const made = toCanvas(out.masks.data as Float32Array, out.masks.dims[3], out.masks.dims[2], b, guide)
+      const mw = out.masks.dims[3]
+      const mh = out.masks.dims[2]
+      // Where SAM is unsure its logits flicker around zero in a fine grid,
+      // which shows as dotted holes; averaging over a small window removes them.
+      const smoothed = smooth(out.masks.data as Float32Array, mw, mh, 3, buf('cand', mw * mh))
+      const made = measure(smoothed, mw, mh, b)
       if (!made) {
         notes.push(`${name} empty`)
         continue
@@ -173,66 +180,72 @@ export async function samOutline(
       const missed = prompt.include.filter((p) => !made.covers(p.x, p.y)).length
       const rank = score * Math.min(1, fill / 0.5) * 0.4 ** grabbed * 0.3 ** missed
       notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%${grabbed ? ` ×${grabbed}` : ''}${missed ? ' missed' : ''}`)
-      if (!best || rank > best.rank) best = { name, mask: made.canvas, score, fill, rank }
+      if (!best || rank > best.rank) {
+        best = { name, rank, w: mw, h: mh }
+        buf('best', mw * mh).set(smoothed)
+      }
     }
     log(`  sam: encode ${Math.round(encodedAt - started)} ms, ${notes.join(', ')} → ${best?.name ?? 'none'}`)
-    const mask = best?.mask ?? null
-    return mask
+    if (!best) return null
+    const n = best.w * best.h
+    // SAM's mask is worked out at a quarter of this size; let the photo's own
+    // edges decide where the line falls (guided filter), so it hugs the person.
+    const final = guide.length === n ? refine(guide, buf('best', n), best.w, best.h) : buf('best', n)
+    return toMask(final, best.w, best.h)
   } catch (err) {
     log(`  sam failed (${String(err).slice(0, 160)})`)
     return null
   }
 }
 
-/**
- * Logits at crop size to a white-on-transparent mask, with how many of its
- * pixels fall inside the person's box; null if almost empty or almost everything.
- */
-function toCanvas(
-  logits: Float32Array,
-  w: number,
-  h: number,
-  box: Prompt['box'],
-  guide?: Float32Array,
-): { canvas: HTMLCanvasElement; inBox: number; covers: (x: number, y: number) => boolean } | null {
-  const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
-  const ctx = c.getContext('2d')!
-  const img = ctx.createImageData(w, h)
-  // Where SAM is unsure its logits flicker around zero in a fine grid, which
-  // shows as dotted holes; averaging over a small window removes them.
-  logits = smooth(logits, w, h, 3)
-  // SAM's mask is worked out at a quarter of this size; let the photo's own
-  // edges decide where the line falls (guided filter), so it hugs the person.
-  if (guide && guide.length === w * h) logits = refine(guide, logits, w, h)
+// Scratch buffers reused across people: SAM masks are crop-sized (about a
+// million values), and allocating a dozen per person ran iPhone Safari out of memory.
+const pool = new Map<string, Float32Array>()
+function buf(slot: string, n: number): Float32Array {
+  let b = pool.get(slot)
+  if (!b || b.length !== n) pool.set(slot, (b = new Float32Array(n)))
+  return b
+}
+
+/** How much of the mask is in the person's box, and a lookup; null if almost empty or almost everything. */
+function measure(logits: Float32Array, w: number, h: number, box: Prompt['box']): { inBox: number; covers: (x: number, y: number) => boolean } | null {
   let count = 0
   let inBox = 0
   for (let y = 0; y < h; y++) {
     const rowIn = y >= box.y1 && y <= box.y2
     for (let x = 0; x < w; x++) {
-      const i = y * w + x
-      if (logits[i] <= 0) continue
-      img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
+      if (logits[y * w + x] <= 0) continue
       count++
       if (rowIn && x >= box.x1 && x <= box.x2) inBox++
     }
   }
   const share = count / (w * h)
   if (share < 0.02 || share > 0.97) return null
-  ctx.putImageData(img, 0, 0)
   const covers = (x: number, y: number) => {
     const px = Math.round(x)
     const py = Math.round(y)
     return px >= 0 && py >= 0 && px < w && py < h && logits[py * w + px] > 0
   }
-  return { canvas: c, inBox, covers }
+  return { inBox, covers }
+}
+
+/** Logits to a white-on-transparent canvas. */
+function toMask(logits: Float32Array, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const ctx = c.getContext('2d')!
+  const img = ctx.createImageData(w, h)
+  for (let i = 0; i < w * h; i++) {
+    if (logits[i] > 0) img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = img.data[i * 4 + 3] = 255
+  }
+  ctx.putImageData(img, 0, 0)
+  return c
 }
 
 /** Box blur of radius r, horizontal then vertical. */
-function smooth(src: Float32Array, w: number, h: number, r: number): Float32Array {
-  const tmp = new Float32Array(src.length)
-  const out = new Float32Array(src.length)
+function smooth(src: Float32Array, w: number, h: number, r: number, out: Float32Array = new Float32Array(src.length)): Float32Array {
+  const tmp = buf('smooth-tmp', src.length)
   const n = 2 * r + 1
   for (let y = 0; y < h; y++) {
     const row = y * w
@@ -340,28 +353,29 @@ function refine(guide: Float32Array, logits: Float32Array, w: number, h: number)
   const n = w * h
   const r = Math.max(2, Math.round(Math.max(w, h) / 128))
   const eps = 0.005
-  const p = new Float32Array(n)
-  const ii = new Float32Array(n)
-  const ip = new Float32Array(n)
+  const p = buf('g-p', n)
+  const ii = buf('g-ii', n)
+  const ip = buf('g-ip', n)
   for (let i = 0; i < n; i++) {
     p[i] = 1 / (1 + Math.exp(-logits[i]))
     ii[i] = guide[i] * guide[i]
     ip[i] = guide[i] * p[i]
   }
-  const mI = smooth(guide, w, h, r)
-  const mP = smooth(p, w, h, r)
-  const mII = smooth(ii, w, h, r)
-  const mIP = smooth(ip, w, h, r)
-  const a = new Float32Array(n)
-  const b = new Float32Array(n)
+  const mI = smooth(guide, w, h, r, buf('g-mI', n))
+  const mP = smooth(p, w, h, r, buf('g-mP', n))
+  const mII = smooth(ii, w, h, r, buf('g-mII', n))
+  const mIP = smooth(ip, w, h, r, buf('g-mIP', n))
+  // The inputs are no longer needed: reuse them for a and b.
+  const a = p
+  const b = ii
   for (let i = 0; i < n; i++) {
     const v = mII[i] - mI[i] * mI[i]
     a[i] = (mIP[i] - mI[i] * mP[i]) / (v + eps)
     b[i] = mP[i] - a[i] * mI[i]
   }
-  const mA = smooth(a, w, h, r)
-  const mB = smooth(b, w, h, r)
-  const out = new Float32Array(n)
+  const mA = smooth(a, w, h, r, buf('g-mA', n))
+  const mB = smooth(b, w, h, r, buf('g-mB', n))
+  const out = buf('g-out', n)
   for (let i = 0; i < n; i++) out[i] = mA[i] * guide[i] + mB[i] - 0.5
   return out
 }
