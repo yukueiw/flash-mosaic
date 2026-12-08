@@ -124,7 +124,37 @@ export async function detectPeople(
     return p.score >= EDGE_MIN_SCORE && tallness <= EDGE_MAX_TALLNESS
   })
   // A cut-off box inside a bigger box of the same person is that person's part.
-  const whole = believable.filter((p) => !p.cut || !believable.some((o) => o !== p && o.width * o.height > p.width * p.height && overlapRatio(o, p) > 0.6))
+  let whole = believable.filter((p) => !p.cut || !believable.some((o) => o !== p && o.width * o.height > p.width * p.height && overlapRatio(o, p) > 0.6))
+  // A person split by a tile edge into an upper and a lower box (one of them
+  // cut, same column, touching): join them.
+  if (grids.length > 0) {
+    let joined = true
+    while (joined) {
+      joined = false
+      outer: for (const a of whole) {
+        for (const b of whole) {
+          if (a === b || !(a.cut || b.cut)) continue
+          const xo = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+          const yo = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+          if (xo < 0.6 * Math.min(a.width, b.width) || yo < -0.02 * Math.min(a.height, b.height)) continue
+          if (Math.abs(a.y - b.y) < 0.3 * Math.min(a.height, b.height)) continue // side by side, not stacked
+          const x = Math.min(a.x, b.x)
+          const y = Math.min(a.y, b.y)
+          const m = {
+            x,
+            y,
+            width: Math.max(a.x + a.width, b.x + b.width) - x,
+            height: Math.max(a.y + a.height, b.y + b.height) - y,
+            score: Math.max(a.score, b.score),
+            cut: false,
+          }
+          whole = [...whole.filter((p) => p !== a && p !== b), m]
+          joined = true
+          break outer
+        }
+      }
+    }
+  }
   const kept: (FaceBox & { score: number })[] = []
   for (const p of whole.sort((a, b) => b.score - a.score)) {
     if (kept.every((k) => (dedupe === 'iou' ? iou(k, p) < 0.5 : overlapRatio(k, p) < 0.6))) kept.push(p)

@@ -12,6 +12,35 @@ import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
 import { applyMask, buildTargets, mainSubject, maskCovers, MASK_STYLES, outlineAt, PASTELS, targetAt, type MaskStyle, type MaskTarget } from './masks'
 
+/**
+ * Small people close together share one crop (one encode, ~2–3 s saved per
+ * person): grouped while the shared crop stays within 1024 photo pixels, so
+ * no one loses detail compared with a crop of their own.
+ */
+function sharedRegions(targets: MaskTarget[], W: number, H: number): Map<number, { key: string; box: FaceBox }> {
+  const out = new Map<number, { key: string; box: FaceBox }>()
+  const free = [...targets].sort((a, b) => b.body.width * b.body.height - a.body.width * a.body.height)
+  const longSide = (b: FaceBox) => Math.max(b.width * W, b.height * H)
+  while (free.length > 0) {
+    const seed = free.shift()!
+    let box = seed.body
+    const members = [seed]
+    for (let i = 0; i < free.length; i++) {
+      const t = free[i]
+      const x = Math.min(box.x, t.body.x)
+      const y = Math.min(box.y, t.body.y)
+      const u = { x, y, width: Math.max(box.x + box.width, t.body.x + t.body.width) - x, height: Math.max(box.y + box.height, t.body.y + t.body.height) - y }
+      if (longSide(u) <= 1024) {
+        box = u
+        members.push(t)
+        free.splice(i--, 1)
+      }
+    }
+    if (members.length > 1) for (const m of members) out.set(m.id, { key: `g${seed.id}`, box })
+  }
+  return out
+}
+
 // A press shorter than this is a tap (switch a person); longer shows the original.
 const HOLD_MS = 220
 // Add ?debug=1 to the address to see what the outline model did.
@@ -117,14 +146,17 @@ export function PhotoTool() {
     const source = sourceRef.current
     if (maskStyle !== 'silhouette' || !source || targets.length === 0) return
     let cancelled = false
+    const regions = sharedRegions(targets, source.width, source.height)
     void (async () => {
-      for (const t of targets) {
+      // Group by shared crop so each crop is encoded once, back to back.
+      const order = [...targets].sort((a, b) => (regions.get(a.id)?.key ?? `#${a.id}`).localeCompare(regions.get(b.id)?.key ?? `#${b.id}`))
+      for (const t of order) {
         if (cancelled) return
         if (outlinesRef.current.has(t.id)) continue
         const faceOf = (o: MaskTarget) => (o.guessed ? null : o.face)
         const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o), taps: o.taps }))
         outlineLog.push(`#${t.id}${t.guessed ? ' (no face seen)' : ''}:`)
-        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.taps ?? [])
+        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.taps ?? [], regions.get(t.id)?.box ?? null)
         if (cancelled) return
         outlinesRef.current = new Map(outlinesRef.current).set(t.id, outline)
         setOutlines(outlinesRef.current)

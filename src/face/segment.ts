@@ -75,6 +75,15 @@ const prompt = (body: FaceBox, face: FaceBox | null) => (face ? neck(face) : mid
 // One outline at a time: the crop canvas and the models are shared.
 let queue: Promise<unknown> = Promise.resolve()
 
+// A number per photo, so a shared crop's encoding is never reused for another photo.
+const imageIds = new WeakMap<object, number>()
+let nextImageId = 1
+function imageId(image: object): number {
+  let id = imageIds.get(image)
+  if (!id) imageIds.set(image, (id = nextImageId++))
+  return id
+}
+
 /** The box of the person under a tap (0..1 coords), or null; runs in the same queue as outlines. */
 export function findPersonAt(image: HTMLCanvasElement, x: number, y: number): Promise<FaceBox | null> {
   const run = queue.then(() => samPersonAt(image, x, y, log))
@@ -97,6 +106,11 @@ async function outlineOne(
   others: { body: FaceBox; face: FaceBox | null; taps?: { x: number; y: number }[] }[] = [],
   /** Where the user tapped this person, if they were added by hand (0..1 image coords). */
   taps: { x: number; y: number }[] = [],
+  /**
+   * A crop shared with people nearby (0..1 coords): small people close
+   * together are outlined from one crop, encoded once, which saves seconds each.
+   */
+  region: FaceBox | null = null,
 ): Promise<Outline> {
   // The people model sometimes boxes only the head and shoulders of someone
   // standing in a crowd. With a seen face, make room for a whole body below it.
@@ -107,10 +121,12 @@ async function outlineOne(
     box = { x: left, y: Math.min(box.y, face.y), width: right - left, height: bottom - Math.min(box.y, face.y) }
     log('  box extended below the face')
   }
-  const x = Math.max(0, box.x - box.width * PAD)
-  const y = Math.max(0, box.y - box.height * PAD)
-  const x2 = Math.min(1, box.x + box.width * (1 + PAD))
-  const y2 = Math.min(1, box.y + box.height * (1 + PAD))
+  const around = region ?? box
+  const pad = region ? 0.05 : PAD
+  const x = Math.max(0, around.x - around.width * pad)
+  const y = Math.max(0, around.y - around.height * pad)
+  const x2 = Math.min(1, around.x + around.width * (1 + pad))
+  const y2 = Math.min(1, around.y + around.height * (1 + pad))
   const rect = { x, y, width: x2 - x, height: y2 - y }
   const sw = rect.width * width
   const sh = rect.height * height
@@ -141,6 +157,7 @@ async function outlineOne(
       exclude: others.flatMap((o) => (o.taps?.length ? o.taps : prompt(o.body, o.face)).map(toCrop).filter(inside).map(px)),
     },
     log,
+    region ? `${imageId(image)}:${x},${y},${x2},${y2}` : '',
   )
   if (viaSam) return { rect, mask: viaSam }
 

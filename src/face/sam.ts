@@ -97,16 +97,29 @@ export interface Prompt {
  * Outline of one person in `crop`, as a white-on-transparent canvas the size
  * of the crop; null when SAM is unavailable or found nothing.
  */
-export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (line: string) => void): Promise<HTMLCanvasElement | null> {
+// The last crop's encoding: people sharing a crop are encoded once.
+let lastCrop: { key: string; embeddings: ort.Tensor; scale: number; guide: Float32Array } | null = null
+
+export async function samOutline(
+  crop: HTMLCanvasElement,
+  prompt: Prompt,
+  log: (line: string) => void,
+  /** Same key as the previous call: the crop is unchanged, reuse its encoding. */
+  key = '',
+): Promise<HTMLCanvasElement | null> {
   const sam = await getSam(log)
   if (!sam) return null
   try {
     const started = performance.now()
-    const { tensor, scale } = toInput(crop, sam)
-    const encoded = await sam.encoder.run({ [sam.encoder.inputNames[0]]: tensor })
-    const embeddings = encoded[sam.encoder.outputNames[0]]
+    let shared = key && lastCrop?.key === key ? lastCrop : null
+    if (!shared) {
+      const { tensor, scale } = toInput(crop, sam)
+      const encoded = await sam.encoder.run({ [sam.encoder.inputNames[0]]: tensor })
+      shared = { key, embeddings: encoded[sam.encoder.outputNames[0]], scale, guide: grayOf(crop) }
+      lastCrop = key ? shared : null
+    }
+    const { embeddings, scale, guide } = shared
     const encodedAt = performance.now()
-    const guide = grayOf(crop)
 
     // SAM's prompt format: box corners are labels 2 and 3, a point on the
     // person is 1, a point on someone else is 0. Coordinates in the 1024 frame.
