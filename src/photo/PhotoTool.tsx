@@ -89,27 +89,34 @@ export function PhotoTool() {
     }
   }, [hasImage, filter, strength, comparing, faces, masking, maskStyle, targets, kept, outlines])
 
-  // Outlines are only needed for the silhouette style; work them out once per photo.
+  // Outlines are only needed for the silhouette style; work them out once per
+  // photo, one person at a time, showing each as it is done. A ref holds the
+  // outlines so that finishing one person does not restart the loop.
+  const outlinesRef = useRef(outlines)
+  useEffect(() => {
+    outlinesRef.current = outlines
+  }, [outlines])
   useEffect(() => {
     const source = sourceRef.current
     if (maskStyle !== 'silhouette' || !source || targets.length === 0) return
-    const missing = targets.filter((t) => !outlines.has(t.id))
-    if (missing.length === 0) return
     let cancelled = false
     void (async () => {
-      const next = new Map(outlines)
-      for (const t of missing) {
+      for (const t of targets) {
+        if (cancelled) return
+        if (outlinesRef.current.has(t.id)) continue
         const faceOf = (o: MaskTarget) => (o.guessed ? null : o.face)
         const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o) }))
         outlineLog.push(`#${t.id}${t.guessed ? ' (no face seen)' : ''}:`)
-        next.set(t.id, await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others))
+        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others)
+        if (cancelled) return
+        outlinesRef.current = new Map(outlinesRef.current).set(t.id, outline)
+        setOutlines(outlinesRef.current)
       }
-      if (!cancelled) setOutlines(next)
     })()
     return () => {
       cancelled = true
     }
-  }, [maskStyle, targets, outlines])
+  }, [maskStyle, targets])
 
   const openFile = useCallback(async (file: File) => {
     setError('')
@@ -385,7 +392,7 @@ export function PhotoTool() {
                 : targets.length === 0
                   ? '照片裡沒有找到人'
                   : outlining
-                    ? '正在描出每個人的輪廓…'
+                    ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
                     : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
           )}

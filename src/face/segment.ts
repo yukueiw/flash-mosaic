@@ -72,7 +72,16 @@ const prompt = (body: FaceBox, face: FaceBox | null) => (face ? neck(face) : mid
  * in the photo). Falls back to a simple head-and-body shape when the model is
  * missing or finds too little.
  */
-export async function outlinePerson(
+// One outline at a time: the crop canvas and the models are shared.
+let queue: Promise<unknown> = Promise.resolve()
+
+export function outlinePerson(...args: Parameters<typeof outlineOne>): Promise<Outline> {
+  const run = queue.then(() => outlineOne(...args))
+  queue = run.catch(() => undefined)
+  return run
+}
+
+async function outlineOne(
   image: CanvasImageSource & TexImageSource,
   width: number,
   height: number,

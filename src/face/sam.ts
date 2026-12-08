@@ -150,8 +150,11 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
       // A person fills a good part of their own box; a mask covering only a
       // corner of it (a head, a hand) is the wrong answer however sure SAM is.
       const fill = made.inBox / boxArea
-      const rank = score * Math.min(1, fill / 0.3)
-      notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%`)
+      // A mask that covers someone else's prompt points has grabbed that
+      // person instead (boxes of people close together overlap).
+      const grabbed = prompt.exclude.filter((p) => made.covers(p.x, p.y)).length
+      const rank = score * Math.min(1, fill / 0.3) * 0.4 ** grabbed
+      notes.push(`${name} ${score.toFixed(2)}/${Math.round(fill * 100)}%${grabbed ? ` ✗${grabbed}` : ''}`)
       if (!best || rank > best.rank) best = { name, mask: made.canvas, score, fill, rank }
     }
     log(`  sam: encode ${Math.round(encodedAt - started)} ms, ${notes.join(', ')} → ${best?.name ?? 'none'}`)
@@ -167,7 +170,12 @@ export async function samOutline(crop: HTMLCanvasElement, prompt: Prompt, log: (
  * Logits at crop size to a white-on-transparent mask, with how many of its
  * pixels fall inside the person's box; null if almost empty or almost everything.
  */
-function toCanvas(logits: Float32Array, w: number, h: number, box: Prompt['box']): { canvas: HTMLCanvasElement; inBox: number } | null {
+function toCanvas(
+  logits: Float32Array,
+  w: number,
+  h: number,
+  box: Prompt['box'],
+): { canvas: HTMLCanvasElement; inBox: number; covers: (x: number, y: number) => boolean } | null {
   const c = document.createElement('canvas')
   c.width = w
   c.height = h
@@ -188,5 +196,10 @@ function toCanvas(logits: Float32Array, w: number, h: number, box: Prompt['box']
   const share = count / (w * h)
   if (share < 0.02 || share > 0.97) return null
   ctx.putImageData(img, 0, 0)
-  return { canvas: c, inBox }
+  const covers = (x: number, y: number) => {
+    const px = Math.round(x)
+    const py = Math.round(y)
+    return px >= 0 && py >= 0 && px < w && py < h && logits[py * w + px] > 0
+  }
+  return { canvas: c, inBox, covers }
 }
