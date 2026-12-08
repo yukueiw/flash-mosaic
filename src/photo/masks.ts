@@ -31,6 +31,8 @@ export interface MaskTarget {
   guessed?: boolean
   /** Added or extended by tapping the photo: where the taps were (0..1 coords). */
   taps?: { x: number; y: number }[]
+  /** Added by circling: the loop drawn (0..1 coords); the outline stays inside it. */
+  lasso?: { x: number; y: number }[]
   color: string
 }
 

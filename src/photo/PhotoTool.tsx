@@ -41,6 +41,38 @@ function sharedRegions(targets: MaskTarget[], W: number, H: number): Map<number,
   return out
 }
 
+/** Ray casting: is the point (0..1 coords) inside the loop? */
+function pointInLoop(loop: { x: number; y: number }[], x: number, y: number): boolean {
+  let inside = false
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const a = loop[i]
+    const b = loop[j]
+    if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside
+  }
+  return inside
+}
+
+/** The outline with everything outside the loop removed. */
+function clipToLoop(outline: Outline, loop: { x: number; y: number }[]): Outline {
+  const { rect, mask } = outline
+  const c = document.createElement('canvas')
+  c.width = mask.width
+  c.height = mask.height
+  const ctx = c.getContext('2d')!
+  ctx.drawImage(mask, 0, 0)
+  ctx.globalCompositeOperation = 'destination-in'
+  ctx.beginPath()
+  loop.forEach((p, i) => {
+    const px = ((p.x - rect.x) / rect.width) * c.width
+    const py = ((p.y - rect.y) / rect.height) * c.height
+    if (i === 0) ctx.moveTo(px, py)
+    else ctx.lineTo(px, py)
+  })
+  ctx.closePath()
+  ctx.fill()
+  return { rect, mask: c }
+}
+
 // A press shorter than this is a tap (switch a person); longer shows the original.
 const HOLD_MS = 220
 // Add ?debug=1 to the address to see what the outline model did.
@@ -85,6 +117,10 @@ export function PhotoTool() {
   const [outlines, setOutlines] = useState<Map<number, Outline>>(new Map())
   // Looking for the person under a tap, and whether the last tap found no one.
   const [adding, setAdding] = useState(false)
+  // Circle mode: drag a loop around someone or something to outline it.
+  const [lassoMode, setLassoMode] = useState(false)
+  const [lassoPath, setLassoPath] = useState<{ x: number; y: number }[] | null>(null)
+  const lassoRef = useRef<{ x: number; y: number }[] | null>(null)
   const [addMiss, setAddMiss] = useState(false)
   const masking = maskStyle !== 'none' && targets.length > 0
   // Still working out someone's outline for the silhouette style.
@@ -160,7 +196,8 @@ export function PhotoTool() {
         const faceOf = (o: MaskTarget) => (o.guessed ? null : o.face)
         const others = targets.filter((o) => o.id !== t.id).map((o) => ({ body: o.body, face: faceOf(o), taps: o.taps }))
         outlineLog.push(`#${t.id}${t.guessed ? ' (no face seen)' : ''}:`)
-        const outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.taps ?? [], regions.get(t.id)?.box ?? null)
+        let outline = await outlinePerson(source, source.width, source.height, t.body, faceOf(t), others, t.taps ?? [], regions.get(t.id)?.box ?? null)
+        if (t.lasso) outline = clipToLoop(outline, t.lasso)
         if (cancelled) return
         outlinesRef.current = new Map(outlinesRef.current).set(t.id, outline)
         setOutlines(outlinesRef.current)
@@ -278,6 +315,33 @@ export function PhotoTool() {
     return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }
   }
 
+  // A loop drawn around someone or something: outline what is inside, kept
+  // inside the loop. Anyone already found inside the loop is redone.
+  const addFromLoop = async (loop: { x: number; y: number }[]) => {
+    const xs = loop.map((p) => p.x)
+    const ys = loop.map((p) => p.y)
+    const x = Math.min(...xs)
+    const y = Math.min(...ys)
+    const body = { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }
+    if (body.width < 0.01 || body.height < 0.01) return
+    const inLoop = (t: MaskTarget) => pointInLoop(loop, t.body.x + t.body.width / 2, t.body.y + t.body.height / 2)
+    const redo = targets.filter(inLoop)
+    const rest = targets.filter((t) => !inLoop(t))
+    const id = Math.max(0, ...targets.map((t) => t.id)) + 1
+    const face = { x: body.x + body.width * 0.35, y: body.y, width: body.width * 0.3, height: body.height * 0.12 }
+    const nextOutlines = new Map(outlines)
+    const nextKept = new Set(kept)
+    for (const t of redo) {
+      nextOutlines.delete(t.id)
+      nextKept.delete(t.id)
+    }
+    outlinesRef.current = nextOutlines
+    setOutlines(nextOutlines)
+    setKept(nextKept)
+    setTargets([...rest, { id, body, face, guessed: true, lasso: loop, color: PASTELS[(id - 1) % PASTELS.length] }])
+    outlineLog.push(`circle → #${id} added${redo.length ? `, replacing ${redo.map((t) => `#${t.id}`).join(' ')}` : ''}`)
+  }
+
   const cyclePerson = (t: MaskTarget) => {
     if (!kept.has(t.id)) {
       setKept(new Set(kept).add(t.id))
@@ -348,8 +412,36 @@ export function PhotoTool() {
 
   // Short tap on the photo: switch the person there between hidden and kept.
   // Long press: show the original, as before.
+  const pointAt = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }
+  }
+
+  const lassoMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const path = lassoRef.current
+    if (!path) return
+    const p = pointAt(e)
+    const last = path[path.length - 1]
+    if (Math.hypot(p.x - last.x, p.y - last.y) < 0.004) return
+    path.push(p)
+    setLassoPath([...path])
+  }
+
+  const lassoEnd = () => {
+    const path = lassoRef.current
+    lassoRef.current = null
+    setLassoPath(null)
+    if (path && path.length >= 6) void addFromLoop(path)
+  }
+
   const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (editing) return
+    if (lassoMode && maskStyle === 'silhouette' && !outlining && !adding) {
+      e.currentTarget.setPointerCapture(e.pointerId)
+      lassoRef.current = [pointAt(e)]
+      setLassoPath(lassoRef.current)
+      return
+    }
     const r = e.currentTarget.getBoundingClientRect()
     const x = (e.clientX - r.left) / r.width
     const y = (e.clientY - r.top) / r.height
@@ -363,6 +455,10 @@ export function PhotoTool() {
   // Only a real tap switches a person: lifting the finger where it went down.
   // Scrolling the page past the photo cancels the press and must not count.
   const pressEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (lassoRef.current) {
+      if (e.type !== 'pointerleave') lassoEnd()
+      return
+    }
     const press = pressRef.current
     pressRef.current = null
     if (press) {
@@ -421,12 +517,18 @@ export function PhotoTool() {
             ref={canvasRef}
             className="photo"
             onPointerDown={pressStart}
+            onPointerMove={lassoMove}
             onPointerUp={pressEnd}
             onPointerLeave={pressEnd}
             onPointerCancel={pressEnd}
             onContextMenu={(e) => e.preventDefault()}
           />
           <canvas ref={maskCanvasRef} className={masking && !comparing && !editing ? 'photo mask-layer' : 'photo mask-layer hidden'} aria-hidden="true" />
+          {lassoPath && (
+            <svg className="mask-layer" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+              <polygon points={lassoPath.map((p) => `${p.x},${p.y}`).join(' ')} className="lasso" />
+            </svg>
+          )}
           {editing && <FaceEditor faces={faces} aspect={aspect} onChange={changeFaces} />}
         </div>
         {!hasImage && (
@@ -520,6 +622,16 @@ export function PhotoTool() {
               </button>
             ))}
           </div>
+          {maskStyle === 'silhouette' && hasImage && (
+            <div className="filters" role="radiogroup" aria-label="選取方式">
+              <button role="radio" aria-checked={!lassoMode} className={!lassoMode ? 'chip on' : 'chip'} onClick={() => setLassoMode(false)}>
+                點選
+              </button>
+              <button role="radio" aria-checked={lassoMode} className={lassoMode ? 'chip on' : 'chip'} onClick={() => setLassoMode(true)}>
+                圈選
+              </button>
+            </div>
+          )}
           {maskStyle !== 'none' && (
             <p className="small mask-status">
               {detection === 'detecting'
@@ -534,7 +646,9 @@ export function PhotoTool() {
                     ? '正在找你點的人…'
                     : outlining
                       ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
-                      : maskStyle === 'silhouette'
+                      : maskStyle === 'silhouette' && lassoMode
+                        ? '圈選：用手指在照片上圈住一個人或物件，就會把圈裡的東西描成色塊；圈住已經有色塊的地方會重描'
+                        : maskStyle === 'silhouette'
                         ? `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
                         : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
