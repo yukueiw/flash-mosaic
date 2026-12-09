@@ -675,3 +675,17 @@
   color: #e00;
   pointer-events: none;
 }
+
+.link {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.batch-note {
+  margin: 12px 0 0;
+}

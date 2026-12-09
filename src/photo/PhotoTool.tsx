@@ -10,7 +10,7 @@ import { BATCH_LIMIT, runBatch, type BatchResult } from '../lib/batch'
 import { readCaptureDate, withCaptureDate, type CaptureDate } from '../lib/exif'
 import { baseName, deliverFiles, loadBitmap, MAX_EDGE } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
-import { applyMask, buildTargets, mainSubject, maskCovers, MASK_STYLES, outlineAt, PASTELS, targetAt, type MaskStyle, type MaskTarget } from './masks'
+import { applyMask, buildTargets, drawSilhouette, mainSubject, maskCovers, MASK_STYLES, outlineAt, PASTELS, targetAt, type MaskStyle, type MaskTarget } from './masks'
 
 /**
  * Small people close together share one crop (one encode, ~2–3 s saved per
@@ -156,8 +156,7 @@ export function PhotoTool() {
   const [outlines, setOutlines] = useState<Map<number, Outline>>(new Map())
   // Looking for the person under a tap, and whether the last tap found no one.
   const [adding, setAdding] = useState(false)
-  // Circle mode: drag a loop around someone or something to outline it.
-  const [lassoMode, setLassoMode] = useState(false)
+  // Dragging a loop around someone or something outlines it.
   const [lassoPath, setLassoPath] = useState<{ x: number; y: number }[] | null>(null)
   const lassoRef = useRef<{ x: number; y: number }[] | null>(null)
   const [addMiss, setAddMiss] = useState(false)
@@ -166,6 +165,22 @@ export function PhotoTool() {
   // outline everyone found ('auto'), or only whom they circle or tap ('manual').
   const [silMode, setSilMode] = useState<'ask' | 'auto' | 'manual'>('ask')
   const [photoSize, setPhotoSize] = useState({ w: 1, h: 1 })
+  // The how-to line shows until dismissed once (remembered on this device if storage works).
+  const [showHowTo, setShowHowTo] = useState(() => {
+    try {
+      return localStorage.getItem('lightmask.silhouette-howto') !== 'seen'
+    } catch {
+      return true
+    }
+  })
+  const dismissHowTo = () => {
+    setShowHowTo(false)
+    try {
+      localStorage.setItem('lightmask.silhouette-howto', 'seen')
+    } catch {
+      // Private browsing: it shows again next time, which is fine.
+    }
+  }
   const wanted = (t: MaskTarget) => silMode === 'auto' || !!t.taps || !!t.lasso
   // Still working out someone's outline for the silhouette style.
   const outlining = maskStyle === 'silhouette' && targets.some((t) => wanted(t) && !outlines.has(t.id))
@@ -205,6 +220,14 @@ export function PhotoTool() {
       ctx.clearRect(0, 0, out.width, out.height)
       ctx.drawImage(renderer.canvas, 0, 0)
       applyMask(ctx, maskStyle, targets, kept, outlines)
+      // Preview only (saving redraws without this): a light veil over people
+      // kept, so a tap that keeps someone visibly does something.
+      if (maskStyle === 'silhouette') {
+        for (const t of targets) {
+          const o = outlines.get(t.id)
+          if (o && kept.has(t.id)) drawSilhouette(ctx, o, 'rgba(255, 255, 255, 0.35)')
+        }
+      }
     }
   }, [hasImage, filter, strength, comparing, faces, masking, maskStyle, targets, kept, outlines])
 
@@ -539,7 +562,15 @@ export function PhotoTool() {
     const last = path[path.length - 1]
     if (Math.hypot(p.x - last.x, p.y - last.y) < 0.004 / zoom.s) return
     path.push(p)
-    setLassoPath([...path])
+    // Draw once the finger has clearly moved, so a tap shows no loop; a
+    // circle also cancels the hold-to-compare.
+    if (path.length >= 4) {
+      if (pressRef.current) {
+        clearTimeout(pressRef.current.timer)
+        pressRef.current = null
+      }
+      setLassoPath([...path])
+    }
   }
 
   const lassoEnd = () => {
@@ -547,22 +578,16 @@ export function PhotoTool() {
     lassoRef.current = null
     setLassoPath(null)
     if (!path) return
-    if (path.length >= 6) {
-      void addFromLoop(path)
-      return
-    }
-    // A tap, not a loop: tapping a coloured shape removes it.
-    const hit = outlineAt(targets, outlines, path[0].x, path[0].y)
-    if (hit) removeTarget(hit)
+    if (path.length >= 6) void addFromLoop(path)
   }
 
   const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (editing || pinchRef.current || pointersRef.current.size > 1) return
-    if (lassoMode && maskStyle === 'silhouette' && !outlining && !adding) {
+    // Silhouettes: every press may become a circle; it only counts as one
+    // once the finger has travelled (see lassoMove). A short tap stays a tap.
+    if (maskStyle === 'silhouette' && silMode !== 'ask' && !outlining && !adding) {
       e.currentTarget.setPointerCapture(e.pointerId)
       lassoRef.current = [pointAt(e)]
-      setLassoPath(lassoRef.current)
-      return
     }
     const r = e.currentTarget.getBoundingClientRect()
     const x = (e.clientX - r.left) / r.width
@@ -578,18 +603,21 @@ export function PhotoTool() {
   // Scrolling the page past the photo cancels the press and must not count.
   const pressEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (pinchRef.current) return
-    if (lassoRef.current) {
+    if (lassoRef.current && lassoRef.current.length >= 6) {
       if (e.type !== 'pointerleave') lassoEnd()
+      setComparing(false)
       return
     }
+    lassoRef.current = null
+    setLassoPath(null)
     const press = pressRef.current
     pressRef.current = null
     if (press) {
       clearTimeout(press.timer)
       const tap = e.type === 'pointerup' && Math.hypot(e.clientX - press.px, e.clientY - press.py) < 12
-      if (tap && maskStyle === 'silhouette') {
-        // Silhouettes: tap a person to go hidden → kept → removed; tap anyone
-        // not outlined yet to add them.
+      if (tap && maskStyle === 'silhouette' && silMode !== 'ask') {
+        // Silhouettes: tap a person to go hidden → kept (shown veiled) →
+        // removed; tap anyone not outlined yet to add them.
         if (!outlining && !adding) {
           const hit = outlineAt(targets, outlines, press.x, press.y)
           if (hit) cyclePerson(hit)
@@ -724,7 +752,7 @@ export function PhotoTool() {
                 <>
                   {detection === 'detecting' && '正在找臉…'}
                   {detection === 'off' && faces.length === 0 && '人臉偵測無法使用，改成整張照片補光'}
-                  {detection !== 'detecting' && detection !== 'off' && faces.length === 0 && '沒找到臉，改成整張照片補光'}
+                  {detection !== 'detecting' && detection !== 'off' && faces.length === 0 && (maskStyle === 'none' ? '沒找到臉，改成整張照片補光' : '沒找到臉')}
                   {detection !== 'detecting' && faces.length > 0 && `${faces.length} 張臉`}
                   <span className="muted"> · 按住照片看原圖</span>
                 </>
@@ -738,7 +766,7 @@ export function PhotoTool() {
               {editing ? '完成' : '標記臉部'}
             </button>
           </div>
-          {!editing && detection === 'done' && faces.length === 0 && (
+          {!editing && detection === 'done' && faces.length === 0 && maskStyle === 'none' && (
             <p className="hint small">戴帽子、臉被擋住或離太遠時常常找不到，可以按「標記臉部」自己點。</p>
           )}
 
@@ -790,7 +818,7 @@ export function PhotoTool() {
               <SilhouettePreview />
               <div>
                 <p className="small">
-                  路人換成粉彩色塊，主角保留。每個人要描 2–3 秒
+                  路人換成粉彩色塊，主角保留。第一次使用要下載約 50 MB 的模型，建議連 Wi-Fi；之後每個人描 2–3 秒
                   {targets.length > 0
                     ? `；自動找到 ${targets.length} 個人，全部描完大約 ${estimateSeconds(targets, photoSize.w, photoSize.h)} 秒`
                     : ''}
@@ -804,10 +832,7 @@ export function PhotoTool() {
                   )}
                   <button
                     className="chip"
-                    onClick={() => {
-                      setSilMode('manual')
-                      setLassoMode(true)
-                    }}
+                    onClick={() => setSilMode('manual')}
                   >
                     自己圈選
                   </button>
@@ -816,13 +841,7 @@ export function PhotoTool() {
             </div>
           )}
           {maskStyle === 'silhouette' && hasImage && silMode !== 'ask' && (
-            <div className="filters" role="radiogroup" aria-label="選取方式">
-              <button role="radio" aria-checked={!lassoMode} className={!lassoMode ? 'chip on' : 'chip'} onClick={() => setLassoMode(false)}>
-                點選
-              </button>
-              <button role="radio" aria-checked={lassoMode} className={lassoMode ? 'chip on' : 'chip'} onClick={() => setLassoMode(true)}>
-                圈選
-              </button>
+            <div className="filters">
               {outlining && silMode === 'auto' && (
                 <button
                   className="chip"
@@ -842,6 +861,14 @@ export function PhotoTool() {
               )}
             </div>
           )}
+          {maskStyle === 'silhouette' && silMode !== 'ask' && showHowTo && (
+            <p className="hint small">
+              點色塊：隱身 → 保留（變淡）→ 移除。點沒上色的人就加入；用手指圈一圈，圈裡的人或物件就描成色塊。兩指可以放大。
+              <button className="link" onClick={dismissHowTo}>
+                知道了
+              </button>
+            </p>
+          )}
           {maskStyle !== 'none' && !(maskStyle === 'silhouette' && silMode === 'ask') && (
             <p className="small mask-status">
               {detection === 'detecting'
@@ -856,10 +883,8 @@ export function PhotoTool() {
                     ? '正在找你點的人…'
                     : outlining
                       ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
-                      : maskStyle === 'silhouette' && lassoMode
-                        ? '圈選：用手指圈住一個人或物件，圈裡的東西會描成色塊；圈住已有色塊的地方會重描，點一下色塊就刪掉 · 兩指可以放大照片'
-                        : maskStyle === 'silhouette'
-                        ? `${outlines.size} 個色塊：${[...outlines.keys()].filter((id) => !kept.has(id)).length} 個隱身、${[...outlines.keys()].filter((id) => kept.has(id)).length} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入；兩指可以放大${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
+                      : maskStyle === 'silhouette'
+                        ? `${[...outlines.keys()].filter((id) => !kept.has(id)).length} 個隱身 · ${[...outlines.keys()].filter((id) => kept.has(id)).length} 個保留${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
                         : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
           )}
@@ -878,6 +903,9 @@ export function PhotoTool() {
             {saving ? '處理中…' : '儲存照片'}
           </button>
 
+          {!batch && maskStyle !== 'none' && (
+            <p className="muted small batch-note">批次處理只會套濾鏡，不會遮人。要隱身的照片請一張一張做。</p>
+          )}
           {!batch && (
             <label className="batch-pick">
               用同樣效果處理多張照片（最多 {BATCH_LIMIT} 張）

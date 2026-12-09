@@ -22,11 +22,6 @@ const MODELS = [
     url: 'https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Full-Range/resolve/main/blaze_face_full_range.tflite',
   },
   {
-    // Cuts out one person, kept apart from the people around them, for the silhouette style.
-    file: 'interactive_segmentation.task',
-    url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task',
-  },
-  {
     // MobileSAM image encoder (Apache-2.0 weights; ViT-T, made for phones).
     // Cuts one person out of a box around them, with the decoder below.
     file: 'mobilesam_encoder.onnx',
@@ -39,11 +34,6 @@ const MODELS = [
     // SAM's prompt and mask decoder in its official ONNX format, 8-bit (MIT repo).
     file: 'mobilesam_decoder.onnx',
     url: 'https://raw.githubusercontent.com/akbartus/MobileSAM-in-the-Browser/main/models/mobilesam.decoder.quant.onnx',
-  },
-  {
-    // The first version of the same model, used if the one above is missing.
-    file: 'magic_touch.tflite',
-    url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite',
   },
   {
     // A larger people model, for photos: finds people in odd poses (kneeling,
