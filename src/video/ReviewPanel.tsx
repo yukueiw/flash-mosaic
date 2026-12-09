@@ -113,9 +113,13 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     if (!video) return
     let handle = 0
     let stopped = false
+    let first = true
     const tick = () => {
       if (stopped) return
-      draw()
+      // While paused nothing new is decoded; redrawing anyway (the timer
+      // fallback) would wipe a silhouette preview before it lands.
+      if (first || !video.paused) draw()
+      first = false
       setTime(video.currentTime)
       if (video.requestVideoFrameCallback) handle = video.requestVideoFrameCallback(tick)
       else handle = requestAnimationFrame(tick)
@@ -127,12 +131,15 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
     }
     video.addEventListener('seeked', onSeeked)
     video.addEventListener('loadeddata', onSeeked)
+    // Pausing shows the silhouette preview of the frame stopped on.
+    video.addEventListener('pause', onSeeked)
     return () => {
       stopped = true
       if (video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(handle)
       else cancelAnimationFrame(handle)
       video.removeEventListener('seeked', onSeeked)
       video.removeEventListener('loadeddata', onSeeked)
+      video.removeEventListener('pause', onSeeked)
     }
   }, [draw])
 

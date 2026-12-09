@@ -10,7 +10,7 @@ import { ImageSegmenter, PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { FaceBox } from '../engine/renderer'
 import { getFileset } from '../face/detector'
 import { PASTELS } from '../photo/masks'
-import { regionAt, type Track } from './tracker'
+import { regionAt, type Region, type Track } from './tracker'
 
 const MODEL_PATH = '/models/selfie_multiclass_256x256.tflite'
 // Whole-body poses with a mask per person (Google MediaPipe, Apache-2.0):
@@ -51,8 +51,10 @@ function getPose(): Promise<PoseLandmarker | null> {
         baseOptions: { modelAssetPath: POSE_PATH },
         runningMode: 'IMAGE',
         numPoses: 6,
-        minPoseDetectionConfidence: 0.4,
-        minPosePresenceConfidence: 0.4,
+        // Low bars: people half out of frame (walking in or out) score low,
+        // and an uncovered person is the worse mistake here.
+        minPoseDetectionConfidence: 0.25,
+        minPosePresenceConfidence: 0.25,
         outputSegmentationMasks: true,
       })
     } catch (err) {
@@ -244,7 +246,10 @@ export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: Si
 export function peopleAt(hidden: Track[], kept: Track[], time: number): SilhouettePerson[] {
   const out: SilhouettePerson[] = []
   for (const t of hidden) {
-    const r = regionAt(t, time)
+    // Just before a track starts or after it ends, the person is usually
+    // walking in or out at the frame edge, too cut off for the models to
+    // pick up alone: use where they were first or last seen.
+    const r = regionAt(t, time) ?? nearEnd(t, time)
     if (r) out.push({ head: r.face, color: PASTELS[t.id % PASTELS.length] })
   }
   for (const t of kept) {
@@ -252,4 +257,18 @@ export function peopleAt(hidden: Track[], kept: Track[], time: number): Silhouet
     if (r) out.push({ head: r.face, color: null })
   }
   return out
+}
+
+// How far before a track starts, or after it ends, silhouettes still look for the person.
+const EDGE_HOLD = 0.6
+
+function nearEnd(t: Track, time: number): Region | null {
+  if (t.points.length === 0) return null
+  const first = t.points[0]
+  const last = t.points[t.points.length - 1]
+  const start = Math.max(first.time, t.trimStart ?? -Infinity)
+  const end = Math.min(last.time, t.trimEnd ?? Infinity)
+  if (time < start && start - time <= EDGE_HOLD && t.trimStart === undefined) return first.region
+  if (time > end && time - end <= EDGE_HOLD && t.trimEnd === undefined) return last.region
+  return null
 }
