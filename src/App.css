@@ -657,3 +657,21 @@
   bottom: 12px;
   top: auto;
 }
+
+.debug-box,
+.debug-face {
+  fill: none;
+  stroke: #e00;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.debug-face {
+  stroke: #0a0;
+}
+.debug-label {
+  position: absolute;
+  transform-origin: 0 0;
+  font: 11px/1.2 ui-monospace, monospace;
+  color: #e00;
+  pointer-events: none;
+}

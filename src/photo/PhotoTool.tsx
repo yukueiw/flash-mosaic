@@ -205,20 +205,6 @@ export function PhotoTool() {
       ctx.clearRect(0, 0, out.width, out.height)
       ctx.drawImage(renderer.canvas, 0, 0)
       applyMask(ctx, maskStyle, targets, kept, outlines)
-      // ?debug=1: each person's box and number, to see what the models were given.
-      if (DEBUG) {
-        ctx.lineWidth = Math.max(2, out.width / 300)
-        ctx.font = `${Math.round(out.width / 25)}px sans-serif`
-        for (const t of targets) {
-          ctx.strokeStyle = ctx.fillStyle = '#E00'
-          ctx.strokeRect(t.body.x * out.width, t.body.y * out.height, t.body.width * out.width, t.body.height * out.height)
-          ctx.fillText(`#${t.id}`, t.body.x * out.width + 6, t.body.y * out.height + out.width / 22)
-          if (!t.guessed) {
-            ctx.strokeStyle = '#0A0'
-            ctx.strokeRect(t.face.x * out.width, t.face.y * out.height, t.face.width * out.width, t.face.height * out.height)
-          }
-        }
-      }
     }
   }, [hasImage, filter, strength, comparing, faces, masking, maskStyle, targets, kept, outlines])
 
@@ -522,7 +508,10 @@ export function PhotoTool() {
     const vp = viewportRef.current
     if (!p || !vp || pointersRef.current.size !== 2) return
     const { d, m } = pinchState()
-    const s = Math.min(8, Math.max(1, (p.s0 * d) / p.d0))
+    // Up to where one photo pixel covers about two screen pixels; past that
+    // there is no more detail to see, only bigger blur.
+    const native = (canvasRef.current?.width ?? vp.clientWidth) / (vp.clientWidth * (window.devicePixelRatio || 1))
+    const s = Math.min(Math.max(2, native * 2), Math.max(1, (p.s0 * d) / p.d0))
     // Keep the photo point that was under the fingers under them.
     const ux = (p.m0.x - p.tx0) / p.s0
     const uy = (p.m0.y - p.ty0) / p.s0
@@ -669,6 +658,29 @@ export function PhotoTool() {
             onContextMenu={(e) => e.preventDefault()}
           />
           <canvas ref={maskCanvasRef} className={masking && !comparing && !editing ? 'photo mask-layer' : 'photo mask-layer hidden'} aria-hidden="true" />
+          {DEBUG && maskStyle !== 'none' && (
+            // ?debug=1: each person's box (red, numbered) and seen face (green),
+            // drawn as thin lines that stay thin when zoomed in.
+            <svg className="mask-layer" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+              {targets.map((t) => (
+                <g key={t.id}>
+                  <rect x={t.body.x} y={t.body.y} width={t.body.width} height={t.body.height} className="debug-box" />
+                  {!t.guessed && <rect x={t.face.x} y={t.face.y} width={t.face.width} height={t.face.height} className="debug-face" />}
+                </g>
+              ))}
+            </svg>
+          )}
+          {DEBUG &&
+            maskStyle !== 'none' &&
+            targets.map((t) => (
+              <span
+                key={t.id}
+                className="debug-label"
+                style={{ left: `${t.body.x * 100}%`, top: `${t.body.y * 100}%`, transform: `scale(${1 / zoom.s})` }}
+              >
+                #{t.id}
+              </span>
+            ))}
           {lassoPath && (
             <svg className="mask-layer" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
               <polygon points={lassoPath.map((p) => `${p.x},${p.y}`).join(' ')} className="lasso" />
