@@ -73,6 +73,40 @@ function clipToLoop(outline: Outline, loop: { x: number; y: number }[]): Outline
   return { rect, mask: c }
 }
 
+/** Rough seconds to outline everyone: one encode (~2.5 s on a recent iPhone) per crop. */
+function estimateSeconds(targets: MaskTarget[], W: number, H: number): number {
+  const regions = sharedRegions(targets, W, H)
+  const crops = new Set(targets.map((t) => regions.get(t.id)?.key ?? `#${t.id}`)).size
+  return Math.max(5, Math.round((crops * 2.5) / 5) * 5)
+}
+
+/** A drawn example of the effect (no real people): pastel passers-by, the subject kept. */
+function SilhouettePreview() {
+  return (
+    <svg className="sil-preview" viewBox="0 0 120 90" aria-hidden="true">
+      <rect width="120" height="90" fill="#DCE6EE" />
+      <rect y="62" width="120" height="28" fill="#CFC8BC" />
+      <g fill="#A9CDF5">
+        <circle cx="18" cy="38" r="5" />
+        <rect x="12" y="44" width="12" height="26" rx="5" />
+      </g>
+      <g fill="#F5B5D3">
+        <circle cx="96" cy="42" r="4" />
+        <rect x="91" y="47" width="10" height="20" rx="4" />
+      </g>
+      <g fill="#F7E08A">
+        <circle cx="106" cy="44" r="3" />
+        <rect x="102" y="48" width="8" height="16" rx="3" />
+      </g>
+      <g fill="#3A3A3A">
+        <circle cx="58" cy="30" r="8" />
+        <rect x="48" y="40" width="20" height="40" rx="7" />
+      </g>
+      <circle cx="58" cy="30" r="8" fill="#E9C9A8" opacity="0.9" />
+    </svg>
+  )
+}
+
 // A press shorter than this is a tap (switch a person); longer shows the original.
 const HOLD_MS = 220
 // Add ?debug=1 to the address to see what the outline model did.
@@ -123,8 +157,16 @@ export function PhotoTool() {
   const lassoRef = useRef<{ x: number; y: number }[] | null>(null)
   const [addMiss, setAddMiss] = useState(false)
   const masking = maskStyle !== 'none' && targets.length > 0
+  // Silhouettes take a few seconds a person, so the user chooses first:
+  // outline everyone found ('auto'), or only whom they circle or tap ('manual').
+  const [silMode, setSilMode] = useState<'ask' | 'auto' | 'manual'>('ask')
+  const [photoSize, setPhotoSize] = useState({ w: 1, h: 1 })
+  const wanted = (t: MaskTarget) => silMode === 'auto' || !!t.taps || !!t.lasso
   // Still working out someone's outline for the silhouette style.
-  const outlining = maskStyle === 'silhouette' && targets.some((t) => !outlines.has(t.id))
+  const outlining = maskStyle === 'silhouette' && targets.some((t) => wanted(t) && !outlines.has(t.id))
+  // Undo for silhouette edits: snapshots of who is masked, kept and outlined.
+  const historyRef = useRef<{ targets: MaskTarget[]; kept: Set<number>; outlines: Map<number, Outline> }[]>([])
+  const [canUndo, setCanUndo] = useState(false)
   const [showDone, toast] = useDoneToast()
 
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0]
@@ -184,12 +226,13 @@ export function PhotoTool() {
   }, [outlines])
   useEffect(() => {
     const source = sourceRef.current
-    if (maskStyle !== 'silhouette' || !source || targets.length === 0) return
+    if (maskStyle !== 'silhouette' || silMode === 'ask' || !source || targets.length === 0) return
     let cancelled = false
-    const regions = sharedRegions(targets, source.width, source.height)
+    const todo = targets.filter((t) => silMode === 'auto' || t.taps || t.lasso)
+    const regions = sharedRegions(todo, source.width, source.height)
     void (async () => {
       // Group by shared crop so each crop is encoded once, back to back.
-      const order = [...targets].sort((a, b) => (regions.get(a.id)?.key ?? `#${a.id}`).localeCompare(regions.get(b.id)?.key ?? `#${b.id}`))
+      const order = [...todo].sort((a, b) => (regions.get(a.id)?.key ?? `#${a.id}`).localeCompare(regions.get(b.id)?.key ?? `#${b.id}`))
       for (const t of order) {
         if (cancelled) return
         if (outlinesRef.current.has(t.id)) continue
@@ -206,7 +249,7 @@ export function PhotoTool() {
     return () => {
       cancelled = true
     }
-  }, [maskStyle, targets])
+  }, [maskStyle, targets, silMode])
 
   const openFile = useCallback(async (file: File) => {
     setError('')
@@ -223,6 +266,9 @@ export function PhotoTool() {
       setTargets([])
       setKept(new Set())
       setOutlines(new Map())
+      setSilMode('ask')
+      historyRef.current = []
+      setCanUndo(false)
       setHasImage(true)
       setDetection('detecting')
 
@@ -231,6 +277,7 @@ export function PhotoTool() {
       source.height = bitmap.height
       source.getContext('2d')!.drawImage(bitmap, 0, 0)
       sourceRef.current = source
+      setPhotoSize({ w: source.width, h: source.height })
 
       const found = await detectFaces(bitmap, bitmap.width, bitmap.height)
       const people = await detectPeople(bitmap, bitmap.width, bitmap.height, 'iou', 'large', Math.max(bitmap.width, bitmap.height) >= 2000 ? [2, 3] : [2])
@@ -315,6 +362,36 @@ export function PhotoTool() {
     return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }
   }
 
+  const snapshot = () => {
+    historyRef.current.push({ targets, kept, outlines })
+    if (historyRef.current.length > 30) historyRef.current.shift()
+    setCanUndo(true)
+  }
+
+  const undo = () => {
+    const last = historyRef.current.pop()
+    setCanUndo(historyRef.current.length > 0)
+    if (!last) return
+    outlinesRef.current = last.outlines
+    setOutlines(last.outlines)
+    setKept(last.kept)
+    setTargets(last.targets)
+    outlineLog.push('undo')
+  }
+
+  const removeTarget = (t: MaskTarget) => {
+    snapshot()
+    const nextKept = new Set(kept)
+    nextKept.delete(t.id)
+    const nextOutlines = new Map(outlines)
+    nextOutlines.delete(t.id)
+    outlinesRef.current = nextOutlines
+    setKept(nextKept)
+    setOutlines(nextOutlines)
+    setTargets(targets.filter((o) => o.id !== t.id))
+    outlineLog.push(`tap → #${t.id} removed`)
+  }
+
   // A loop drawn around someone or something: outline what is inside, kept
   // inside the loop. Anyone already found inside the loop is redone.
   const addFromLoop = async (loop: { x: number; y: number }[]) => {
@@ -324,6 +401,7 @@ export function PhotoTool() {
     const y = Math.min(...ys)
     const body = { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }
     if (body.width < 0.01 || body.height < 0.01) return
+    snapshot()
     const inLoop = (t: MaskTarget) => pointInLoop(loop, t.body.x + t.body.width / 2, t.body.y + t.body.height / 2)
     const redo = targets.filter(inLoop)
     const rest = targets.filter((t) => !inLoop(t))
@@ -344,19 +422,14 @@ export function PhotoTool() {
 
   const cyclePerson = (t: MaskTarget) => {
     if (!kept.has(t.id)) {
+      snapshot()
       setKept(new Set(kept).add(t.id))
       outlineLog.push(`tap → #${t.id} kept`)
       return
     }
-    const nextKept = new Set(kept)
-    nextKept.delete(t.id)
-    const nextOutlines = new Map(outlines)
-    nextOutlines.delete(t.id)
-    setKept(nextKept)
-    setOutlines(nextOutlines)
-    setTargets(targets.filter((o) => o.id !== t.id))
-    outlineLog.push(`tap → #${t.id} removed`)
+    removeTarget(t)
   }
+
 
   const addPersonAt = async (x: number, y: number) => {
     const source = sourceRef.current
@@ -369,6 +442,7 @@ export function PhotoTool() {
         return
       }
       setAddMiss(false)
+      snapshot()
       const inside = (b: FaceBox) => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
       // Tapped on someone the people model found: their whole box, so a tap
       // on a shirt still covers the whole person.
@@ -431,7 +505,14 @@ export function PhotoTool() {
     const path = lassoRef.current
     lassoRef.current = null
     setLassoPath(null)
-    if (path && path.length >= 6) void addFromLoop(path)
+    if (!path) return
+    if (path.length >= 6) {
+      void addFromLoop(path)
+      return
+    }
+    // A tap, not a loop: tapping a coloured shape removes it.
+    const hit = outlineAt(targets, outlines, path[0].x, path[0].y)
+    if (hit) removeTarget(hit)
   }
 
   const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -622,7 +703,37 @@ export function PhotoTool() {
               </button>
             ))}
           </div>
-          {maskStyle === 'silhouette' && hasImage && (
+          {maskStyle === 'silhouette' && hasImage && silMode === 'ask' && detection !== 'detecting' && (
+            <div className="sil-choice">
+              <SilhouettePreview />
+              <div>
+                <p className="small">
+                  路人換成粉彩色塊，主角保留。每個人要描 2–3 秒
+                  {targets.length > 0
+                    ? `；自動找到 ${targets.length} 個人，全部描完大約 ${estimateSeconds(targets, photoSize.w, photoSize.h)} 秒`
+                    : ''}
+                  。
+                </p>
+                <div className="sil-actions">
+                  {targets.length > 0 && (
+                    <button className="chip on" onClick={() => setSilMode('auto')}>
+                      自動描出所有人
+                    </button>
+                  )}
+                  <button
+                    className="chip"
+                    onClick={() => {
+                      setSilMode('manual')
+                      setLassoMode(true)
+                    }}
+                  >
+                    自己圈選
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {maskStyle === 'silhouette' && hasImage && silMode !== 'ask' && (
             <div className="filters" role="radiogroup" aria-label="選取方式">
               <button role="radio" aria-checked={!lassoMode} className={!lassoMode ? 'chip on' : 'chip'} onClick={() => setLassoMode(false)}>
                 點選
@@ -630,9 +741,26 @@ export function PhotoTool() {
               <button role="radio" aria-checked={lassoMode} className={lassoMode ? 'chip on' : 'chip'} onClick={() => setLassoMode(true)}>
                 圈選
               </button>
+              {outlining && silMode === 'auto' && (
+                <button
+                  className="chip"
+                  onClick={() => {
+                    // Keep who is already outlined; stop on the rest.
+                    setSilMode('manual')
+                    outlineLog.push('stopped')
+                  }}
+                >
+                  停止
+                </button>
+              )}
+              {canUndo && !outlining && !adding && (
+                <button className="chip" onClick={undo}>
+                  復原
+                </button>
+              )}
             </div>
           )}
-          {maskStyle !== 'none' && (
+          {maskStyle !== 'none' && !(maskStyle === 'silhouette' && silMode === 'ask') && (
             <p className="small mask-status">
               {detection === 'detecting'
                 ? '正在找人…'
@@ -647,9 +775,9 @@ export function PhotoTool() {
                     : outlining
                       ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
                       : maskStyle === 'silhouette' && lassoMode
-                        ? '圈選：用手指在照片上圈住一個人或物件，就會把圈裡的東西描成色塊；圈住已經有色塊的地方會重描'
+                        ? '圈選：用手指圈住一個人或物件，圈裡的東西會描成色塊；圈住已有色塊的地方會重描，點一下色塊就刪掉'
                         : maskStyle === 'silhouette'
-                        ? `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
+                        ? `${outlines.size} 個色塊：${[...outlines.keys()].filter((id) => !kept.has(id)).length} 個隱身、${[...outlines.keys()].filter((id) => kept.has(id)).length} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
                         : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
           )}
