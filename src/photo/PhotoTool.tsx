@@ -557,21 +557,24 @@ export function PhotoTool() {
 
   const lassoMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const path = lassoRef.current
-    if (!path || pinchRef.current) return
+    // Holding to see the original: the finger is meant to stay put.
+    if (!path || pinchRef.current || comparing) return
+    // A circle starts only once the finger has travelled as far as a tap may
+    // wobble (12 px); before that, a press is still a tap or a hold, and a
+    // shaky hold must not turn into a circle and cancel the comparison.
+    const press = pressRef.current
+    if (path.length === 1 && press) {
+      if (Math.hypot(e.clientX - press.px, e.clientY - press.py) < 12) return
+      clearTimeout(press.timer)
+      pressRef.current = null
+    }
     const p = pointAt(e)
     const last = path[path.length - 1]
     if (Math.hypot(p.x - last.x, p.y - last.y) < 0.004 / zoom.s) return
     path.push(p)
-    // Draw once the finger has clearly moved, so a tap shows no loop; a
-    // circle also cancels the hold-to-compare.
-    if (path.length >= 4) {
-      if (pressRef.current) {
-        clearTimeout(pressRef.current.timer)
-        pressRef.current = null
-      }
-      setLassoPath([...path])
-    }
+    setLassoPath([...path])
   }
+
 
   const lassoEnd = () => {
     const path = lassoRef.current
