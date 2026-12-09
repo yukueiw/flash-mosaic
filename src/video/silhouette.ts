@@ -23,8 +23,10 @@ function getSegmenter(): Promise<ImageSegmenter | null> {
       return await ImageSegmenter.createFromOptions(await getFileset(), {
         baseOptions: { modelAssetPath: MODEL_PATH },
         runningMode: 'IMAGE',
-        outputCategoryMask: true,
-        outputConfidenceMasks: false,
+        // Confidence (0..1) rather than yes/no per pixel: scaled up, it gives
+        // smooth edges instead of the 256-grid staircase.
+        outputCategoryMask: false,
+        outputConfidenceMasks: true,
       })
     } catch (err) {
       console.warn('Video silhouettes unavailable:', err)
@@ -79,12 +81,13 @@ export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: Si
     cropCtx.fillRect(0, 0, SIZE, SIZE)
     cropCtx.drawImage(ctx.canvas, sq.x, sq.y, sq.side, sq.side, 0, 0, SIZE, SIZE)
     const result = seg.segment(crop)
-    const mask = result.categoryMask
-    if (!mask) {
+    // Channel 0 is background; a person is everything else.
+    const background = result.confidenceMasks?.[0]
+    if (!background) {
       result.close()
       continue
     }
-    const cats = mask.getAsUint8Array()
+    const bg = background.getAsFloat32Array()
 
     // Seeds: everyone whose head centre falls in this crop, in crop pixels.
     const toCrop = (b: FaceBox) => ({
@@ -99,7 +102,8 @@ export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: Si
     for (let y = 0; y < SIZE; y++) {
       for (let x = 0; x < SIZE; x++) {
         const i = y * SIZE + x
-        if (cats[i] === 0) continue // background
+        const person = 1 - bg[i]
+        if (person < 0.25) continue
         // Closest head, sideways mostly (a body hangs below its head), in
         // head widths so near and far people compare fairly.
         let best = seeds[0]
@@ -115,7 +119,8 @@ export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: Si
         }
         // Only this person's pixels, and not too far out to the side.
         if (best?.p !== person || Math.abs(x - me.x) > me.w * 3) continue
-        img.data[i * 4 + 3] = 255
+        // Soft edge: fully opaque from 65% sure, fading out to 25%.
+        img.data[i * 4 + 3] = Math.round(255 * Math.min(1, (person - 0.25) / 0.4))
       }
     }
     result.close()
