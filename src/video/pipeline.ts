@@ -14,7 +14,8 @@ import {
 import type { FaceBox } from '../engine/renderer'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
 import { findHeadsWithoutFaces } from '../face/people'
-import { eyeBand, pixelate, type Coverage } from './mosaic'
+import { eyeBand, pixelate, type VideoStyle } from './mosaic'
+import { paintSilhouettes, peopleAt } from './silhouette'
 import { DiskFullError, DiskOutput } from './diskOutput'
 import { canEncode, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { regionAt, relink, Tracker, type Track } from './tracker'
@@ -141,10 +142,12 @@ export async function exportVideo(
   file: File,
   info: VideoInfo,
   tracks: Track[],
-  coverage: Coverage,
+  coverage: VideoStyle,
   quality: OutputQuality,
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
+  /** People left uncovered; silhouettes keep their pixels clear. */
+  keptTracks: Track[] = [],
 ): Promise<Blob> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
   // Stream into private storage when possible, so long videos never have to
@@ -180,8 +183,12 @@ export async function exportVideo(
       allowTransformationMetadata: false,
       processedWidth: canvas.width,
       processedHeight: canvas.height,
-      process: (sample) => {
+      process: async (sample) => {
         sample.draw(ctx, 0, 0, canvas.width, canvas.height)
+        if (coverage === 'silhouette') {
+          await paintSilhouettes(ctx, peopleAt(tracks, keptTracks, sample.timestamp))
+          return canvas
+        }
         const regions = tracks.map((t) => regionAt(t, sample.timestamp)).filter((r) => r !== null)
         pixelate(ctx, regions.map((r) => (coverage === 'eyes' ? r.eyes : r.face)), coverage)
         return canvas

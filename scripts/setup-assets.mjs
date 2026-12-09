@@ -42,6 +42,12 @@ const MODELS = [
     url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite',
   },
   {
+    // Google's selfie multiclass segmenter (Apache-2.0): person pixels, fast
+    // enough to run every frame. Video colour silhouettes (test).
+    file: 'selfie_multiclass_256x256.tflite',
+    url: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
+  },
+  {
     // Whole people, for side views, backs and people too far for a face model.
     file: 'efficientdet_lite0.tflite',
     url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',

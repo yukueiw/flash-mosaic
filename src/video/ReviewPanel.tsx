@@ -3,7 +3,8 @@ import type { FaceBox } from '../engine/renderer'
 import { FaceEditor } from '../face/FaceEditor'
 import type { Face } from '../face/faces'
 import { formatPrecise, formatTime } from '../lib/time'
-import { eyeBand, pixelate, type Coverage } from './mosaic'
+import { eyeBand, pixelate, type VideoStyle } from './mosaic'
+import { paintSilhouettes, peopleAt, silhouettesReady } from './silhouette'
 import { findFaceNear } from './snap'
 import { fullSpan, newTrackId, regionAt, setKeyframe, trackSpan, type Region, type Track } from './tracker'
 
@@ -16,7 +17,7 @@ interface Props {
   /** Ids of tracks left uncovered. */
   kept: Set<number>
   onKeptChange: (kept: Set<number>) => void
-  coverage: Coverage
+  coverage: VideoStyle
 }
 
 const PREVIEW_EDGE = 960
@@ -33,6 +34,8 @@ function nearestRegion(track: Track, time: number): Region {
 export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept, onKeptChange, coverage }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  // Bumped on every redraw, so a slow silhouette paint never lands on a newer frame.
+  const paintToken = useRef(0)
   const [src] = useState(() => URL.createObjectURL(file))
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(0)
@@ -75,7 +78,19 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
       if (kept.has(track.id)) outlined.push(r.face)
       else covered.push(coverage === 'eyes' ? r.eyes : r.face)
     }
-    pixelate(ctx, covered, coverage)
+    if (coverage === 'silhouette') {
+      // Segmenting is too slow for playback; paint the paused frame only,
+      // and only if no newer frame has been drawn by the time the model is ready.
+      const token = ++paintToken.current
+      if (video.paused) {
+        const hidden = tracks.filter((tr) => !kept.has(tr.id) && tr.id !== editingId)
+        const keptTracks = tracks.filter((tr) => kept.has(tr.id))
+        void silhouettesReady().then(() => {
+          if (token !== paintToken.current) return
+          void paintSilhouettes(ctx, peopleAt(hidden, keptTracks, t))
+        })
+      }
+    } else pixelate(ctx, covered, coverage)
     // White over a dark edge, so the boxes show on light and dark footage alike.
     const box = (b: FaceBox, pad: number, width: number, dash: number[]) => {
       const r = [b.x * canvas.width - pad, b.y * canvas.height - pad, b.width * canvas.width + pad * 2, b.height * canvas.height + pad * 2] as const

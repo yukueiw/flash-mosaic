@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { baseName, deliverFiles } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
-import type { Coverage } from './mosaic'
+import { SILHOUETTE_MAX_SECONDS, type VideoStyle } from './mosaic'
 import { canWriteToDisk } from './diskOutput'
 import { analyze, exportVideo, readInfo, VideoError, type VideoInfo } from './pipeline'
 import { estimateMB, maxSecondsAny, maxSecondsFor, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
@@ -16,13 +16,13 @@ type Stage =
   | { name: 'exporting'; progress: number }
   | { name: 'done'; file: File }
 
-const COVERAGE_LABEL: Record<Coverage, string> = { eyes: '只遮眼睛', face: '整張臉' }
+const COVERAGE_LABEL: Record<VideoStyle, string> = { eyes: '只遮眼睛', face: '整張臉', silhouette: '彩色剪影' }
 
 export function VideoTool() {
   const [stage, setStage] = useState<Stage>({ name: 'idle' })
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
-  const [coverage, setCoverage] = useState<Coverage>('eyes')
+  const [coverage, setCoverage] = useState<VideoStyle>('eyes')
   const [quality, setQuality] = useState<OutputQuality>('standard')
   const [source, setSource] = useState<{ file: File; info: VideoInfo } | null>(null)
   const [tracks, setTracks] = useState<Track[]>([])
@@ -55,6 +55,8 @@ export function VideoTool() {
     abortRef.current = abort
     try {
       const info = await readInfo(file)
+      // Silhouettes are for short clips only; fall back for longer ones.
+      if (info.duration > SILHOUETTE_MAX_SECONDS + 0.5) setCoverage((c) => (c === 'silhouette' ? 'eyes' : c))
       if (info.duration > maxSeconds) {
         throw new VideoError(`影片長度 ${formatTime(info.duration)}，目前最長只能處理 ${formatTime(maxSeconds)}`)
       }
@@ -86,6 +88,7 @@ export function VideoTool() {
         source.info.duration > maxSecondsFor(quality, disk) ? 'standard' : quality,
         (p) => setStage({ name: 'exporting', progress: p }),
         abort.signal,
+        tracks.filter((t) => kept.has(t.id)),
       )
       const out = new File([blob], `${baseName(source.file)}_mosaic.mp4`, { type: 'video/mp4' })
       setUrl(URL.createObjectURL(out))
@@ -121,11 +124,23 @@ export function VideoTool() {
   const coveragePicker = (
     <div className="coverage" role="radiogroup" aria-label="遮住範圍">
       <span>遮住範圍</span>
-      {(['eyes', 'face'] as const).map((c) => (
-        <button key={c} role="radio" aria-checked={coverage === c} className={coverage === c ? 'chip on' : 'chip'} onClick={() => setCoverage(c)}>
-          {COVERAGE_LABEL[c]}
-        </button>
-      ))}
+      {(['eyes', 'face', 'silhouette'] as const).map((c) => {
+        // Silhouettes segment every frame; a test for short clips only.
+        const tooLong = c === 'silhouette' && !!source && source.info.duration > SILHOUETTE_MAX_SECONDS + 0.5
+        return (
+          <button
+            key={c}
+            role="radio"
+            aria-checked={coverage === c}
+            disabled={tooLong}
+            className={coverage === c ? 'chip on' : 'chip'}
+            onClick={() => setCoverage(c)}
+          >
+            {COVERAGE_LABEL[c]}
+            {c === 'silhouette' && '（測試）'}
+          </button>
+        )
+      })}
     </div>
   )
 
@@ -181,10 +196,16 @@ export function VideoTool() {
         />
         {coveragePicker}
         {coverage === 'eyes' && <p className="muted small">只遮眼睛比較自然，但認識的人仍可能認出來。</p>}
+        {coverage === 'silhouette' && (
+          <p className="muted small">測試版：每一格都要描輪廓，只開放 {SILHOUETTE_MAX_SECONDS} 秒以內的影片，輸出會比較久。暫停影片可以預覽效果。</p>
+        )}
+        {coverage !== 'silhouette' && source && source.info.duration > SILHOUETTE_MAX_SECONDS + 0.5 && (
+          <p className="muted small">彩色剪影目前是測試版，只開放 {SILHOUETTE_MAX_SECONDS} 秒以內的影片。</p>
+        )}
         {qualityPicker}
         {error && <p className="error">{error}</p>}
         <button className="save" onClick={render} disabled={blurred === 0}>
-          {blurred === 0 ? '沒有要打碼的臉' : `輸出影片（${blurred} 張臉打碼）`}
+          {blurred === 0 ? '沒有要打碼的臉' : coverage === 'silhouette' ? `輸出影片（${blurred} 個人換成剪影）` : `輸出影片（${blurred} 張臉打碼）`}
         </button>
         {newVideoLink}
       </>
@@ -207,7 +228,9 @@ export function VideoTool() {
             <p className="muted small">
               {stage.name === 'analyzing'
                 ? '逐格找出影片裡的臉和人（側臉、背影、遠處的人也會找），找完可以選擇要打碼誰'
-                : `替 ${blurred} 張臉打上馬賽克（${COVERAGE_LABEL[coverage]}・${QUALITY[quality].label}）`}
+                : coverage === 'silhouette'
+                  ? `把 ${blurred} 個人換成彩色剪影（${QUALITY[quality].label}）· 每一格都要描輪廓，會比較久`
+                  : `替 ${blurred} 張臉打上馬賽克（${COVERAGE_LABEL[coverage]}・${QUALITY[quality].label}）`}
             </p>
             <p className="muted small">處理期間請不要切換 App 或鎖定螢幕</p>
             <button className="mark" onClick={cancel}>
