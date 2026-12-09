@@ -4,6 +4,9 @@
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 
 const WASM_SRC = 'node_modules/@mediapipe/tasks-vision/wasm'
+// ONNX Runtime Web (MIT), for SlimSAM. Served from here, never from its CDN.
+const ORT_WASM = 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm'
+const ORT_DST = 'public/ort'
 const WASM_DST = 'public/mediapipe'
 const MODEL_DIR = 'public/models'
 
@@ -19,14 +22,24 @@ const MODELS = [
     url: 'https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Full-Range/resolve/main/blaze_face_full_range.tflite',
   },
   {
-    // Cuts out one person, kept apart from the people around them, for the silhouette style.
-    file: 'interactive_segmentation.task',
-    url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/1/interactive_segmentation.task',
+    // MobileSAM image encoder (Apache-2.0 weights; ViT-T, made for phones).
+    // Cuts one person out of a box around them, with the decoder below.
+    file: 'mobilesam_encoder.onnx',
+    urls: [
+      'https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx',
+      'https://huggingface.co/spaces/Akbartus/projects/resolve/main/mobilesam.encoder.onnx',
+    ],
   },
   {
-    // The first version of the same model, used if the one above is missing.
-    file: 'magic_touch.tflite',
-    url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite',
+    // SAM's prompt and mask decoder in its official ONNX format, 8-bit (MIT repo).
+    file: 'mobilesam_decoder.onnx',
+    url: 'https://raw.githubusercontent.com/akbartus/MobileSAM-in-the-Browser/main/models/mobilesam.decoder.quant.onnx',
+  },
+  {
+    // A larger people model, for photos: finds people in odd poses (kneeling,
+    // lying down, back to the camera) that the small one misses.
+    file: 'efficientdet_lite2.tflite',
+    url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite',
   },
   {
     // Whole people, for side views, backs and people too far for a face model.
@@ -37,27 +50,34 @@ const MODELS = [
 
 cpSync(WASM_SRC, WASM_DST, { recursive: true })
 console.log('[assets] MediaPipe wasm copied')
+mkdirSync(ORT_DST, { recursive: true })
+cpSync(ORT_WASM, `${ORT_DST}/ort-wasm-simd-threaded.wasm`)
+console.log('[assets] ONNX Runtime wasm copied')
 mkdirSync(MODEL_DIR, { recursive: true })
 
-for (const { file, url } of MODELS) {
+for (const { file, url, urls } of MODELS) {
   const path = `${MODEL_DIR}/${file}`
   if (existsSync(path)) {
     console.log(`[assets] ${file} already present`)
     continue
   }
-  try {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const bytes = Buffer.from(await res.arrayBuffer())
-    // Models are binary and large; an error page is small text or HTML.
-    const head = bytes.subarray(0, 64).toString('latin1').trimStart()
-    if (bytes.length < 100_000 || head.startsWith('<') || head.startsWith('{')) {
-      throw new Error(`not a model file (${bytes.length} bytes, starts "${head.slice(0, 20)}")`)
+  // Mirrors are tried in order; the first real model file wins.
+  for (const source of urls ?? [url]) {
+    try {
+      const res = await fetch(source)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const bytes = Buffer.from(await res.arrayBuffer())
+      // Models are binary and large; an error page is small text or HTML.
+      const head = bytes.subarray(0, 64).toString('latin1').trimStart()
+      if (bytes.length < 100_000 || head.startsWith('<') || head.startsWith('{')) {
+        throw new Error(`not a model file (${bytes.length} bytes, starts "${head.slice(0, 20)}")`)
+      }
+      writeFileSync(path, bytes)
+      console.log(`[assets] ${file} downloaded from ${new URL(source).host} (${(bytes.length / 1e6).toFixed(1)} MB)`)
+      break
+    } catch (err) {
+      // Not fatal: the app works without the missing model, with weaker detection.
+      console.warn(`[assets] could not download ${file} from ${new URL(source).host} (${err.message})`)
     }
-    writeFileSync(path, bytes)
-    console.log(`[assets] ${file} downloaded (${(bytes.length / 1e6).toFixed(1)} MB, starts ${JSON.stringify(bytes.subarray(0, 8).toString('latin1'))})`)
-  } catch (err) {
-    // Not fatal: the app works without the missing model, with weaker detection.
-    console.warn(`[assets] could not download ${file} (${err.message})`)
   }
 }

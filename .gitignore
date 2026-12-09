@@ -26,6 +26,7 @@ dist-ssr
 # Downloaded at install/build time (see scripts/setup-assets.mjs)
 public/models/
 public/mediapipe/
+public/ort/
 
 # Never commit test photos or videos of real people
 samples/

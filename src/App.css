@@ -615,3 +615,77 @@
   padding: 10px;
   margin: 0 0 12px;
 }
+
+.lasso {
+  fill: rgba(255, 255, 255, 0.25);
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.sil-choice {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  margin: 10px 0 12px;
+}
+.sil-preview {
+  width: 120px;
+  flex: none;
+  border: 1px solid var(--line);
+}
+.sil-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.zoom-viewport {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  line-height: 0;
+  touch-action: none;
+}
+.zoom-reset {
+  border: 0;
+  font-family: inherit;
+  left: 12px;
+  right: auto;
+  bottom: 12px;
+  top: auto;
+}
+
+.debug-box,
+.debug-face {
+  fill: none;
+  stroke: #e00;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.debug-face {
+  stroke: #0a0;
+}
+.debug-label {
+  position: absolute;
+  transform-origin: 0 0;
+  font: 11px/1.2 ui-monospace, monospace;
+  color: #e00;
+  pointer-events: none;
+}
+
+.link {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.batch-note {
+  margin: 12px 0 0;
+}
