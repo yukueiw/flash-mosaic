@@ -6,13 +6,19 @@
 // person, below the head the tracker already follows. Everyone whose head is
 // in the crop is a seed, and each person pixel goes to the nearest seed, so
 // people standing close get their own colour and kept people stay clear.
-import { ImageSegmenter } from '@mediapipe/tasks-vision'
+import { ImageSegmenter, PoseLandmarker } from '@mediapipe/tasks-vision'
 import type { FaceBox } from '../engine/renderer'
 import { getFileset } from '../face/detector'
 import { PASTELS } from '../photo/masks'
 import { regionAt, type Track } from './tracker'
 
 const MODEL_PATH = '/models/selfie_multiclass_256x256.tflite'
+// Whole-body poses with a mask per person (Google MediaPipe, Apache-2.0):
+// trained on full bodies, so legs are covered, and each person comes with
+// their own mask. The selfie model above is the fallback for anyone it misses.
+const POSE_PATH = '/models/pose_landmarker_full.task'
+// The pose model looks at a small picture anyway; its masks come back at this size.
+const POSE_EDGE = 960
 const SIZE = 256
 
 let segmenterPromise: Promise<ImageSegmenter | null> | null = null
@@ -36,9 +42,99 @@ function getSegmenter(): Promise<ImageSegmenter | null> {
   return segmenterPromise
 }
 
+let posePromise: Promise<PoseLandmarker | null> | null = null
+
+function getPose(): Promise<PoseLandmarker | null> {
+  posePromise ??= (async () => {
+    try {
+      return await PoseLandmarker.createFromOptions(await getFileset(), {
+        baseOptions: { modelAssetPath: POSE_PATH },
+        runningMode: 'IMAGE',
+        numPoses: 6,
+        minPoseDetectionConfidence: 0.4,
+        minPosePresenceConfidence: 0.4,
+        outputSegmentationMasks: true,
+      })
+    } catch (err) {
+      console.warn('Pose masks unavailable:', err)
+      return null
+    }
+  })()
+  return posePromise
+}
+
+const small = document.createElement('canvas')
+const poseMask = document.createElement('canvas')
+
+/**
+ * Paints people found by the pose model; returns the people (from `people`)
+ * it took care of, so the caller can fall back for the rest. Someone the pose
+ * model finds who matches no one listed is painted too: new people walking in
+ * before the tracker has them should not show uncovered.
+ */
+async function paintPoses(ctx: CanvasRenderingContext2D, people: SilhouettePerson[]): Promise<Set<SilhouettePerson>> {
+  const done = new Set<SilhouettePerson>()
+  const pose = await getPose()
+  if (!pose) return done
+  const W = ctx.canvas.width
+  const H = ctx.canvas.height
+  const k = Math.min(1, POSE_EDGE / Math.max(W, H))
+  small.width = Math.round(W * k)
+  small.height = Math.round(H * k)
+  small.getContext('2d')!.drawImage(ctx.canvas, 0, 0, small.width, small.height)
+  const result = pose.detect(small)
+  const masks = result.segmentationMasks ?? []
+  result.landmarks.forEach((marks, i) => {
+    const mask = masks[i]
+    if (!mask) return
+    // The head: nose (0) and ears (7, 8), in frame 0..1 coords.
+    const headPts = [marks[0], marks[7], marks[8]].filter((m) => m && (m.visibility ?? 1) > 0.3)
+    const hx = headPts.length ? headPts.reduce((a, m) => a + m.x, 0) / headPts.length : marks[0].x
+    const hy = headPts.length ? headPts.reduce((a, m) => a + m.y, 0) / headPts.length : marks[0].y
+    // Whose head is this? Nearest listed head within a couple of head widths.
+    let match: SilhouettePerson | null = null
+    let best = Infinity
+    for (const p of people) {
+      const cx = p.head.x + p.head.width / 2
+      const cy = p.head.y + p.head.height / 2
+      const d = Math.hypot((hx - cx) / p.head.width, ((hy - cy) / p.head.height) * 0.7)
+      if (d < 2.5 && d < best) {
+        best = d
+        match = p
+      }
+    }
+    if (match) done.add(match)
+    const color = match ? match.color : PASTELS[(i + 3) % PASTELS.length]
+    if (!color) return // kept: leave them clear
+    const conf = mask.getAsFloat32Array()
+    const mw = mask.width
+    const mh = mask.height
+    poseMask.width = mw
+    poseMask.height = mh
+    const pctx = poseMask.getContext('2d')!
+    const img = pctx.createImageData(mw, mh)
+    for (let j = 0; j < conf.length; j++) {
+      const v = conf[j]
+      if (v < 0.25) continue
+      img.data[j * 4] = img.data[j * 4 + 1] = img.data[j * 4 + 2] = 255
+      img.data[j * 4 + 3] = Math.round(255 * Math.min(1, (v - 0.25) / 0.4))
+    }
+    pctx.putImageData(img, 0, 0)
+    pctx.globalCompositeOperation = 'source-in'
+    pctx.fillStyle = color
+    pctx.fillRect(0, 0, mw, mh)
+    pctx.globalCompositeOperation = 'source-over'
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(poseMask, 0, 0, W, H)
+  })
+  for (const m of masks) m.close()
+  return done
+}
+
 /** Loads the model ahead of time; false if it cannot load. */
 export async function silhouettesReady(): Promise<boolean> {
-  return (await getSegmenter()) !== null
+  const [seg, pose] = await Promise.all([getSegmenter(), getPose()])
+  return seg !== null || pose !== null
 }
 
 export interface SilhouettePerson {
@@ -63,18 +159,21 @@ function bodySquare(head: FaceBox, W: number, H: number): { x: number; y: number
   const hh = head.height * H
   const side = Math.min(Math.max(W, H), Math.max(hh * 8, hw * 5))
   const cx = (head.x + head.width / 2) * W
-  const top = head.y * H - hh * 0.4
+  const top = head.y * H - hh * 1.0
   return { x: cx - side / 2, y: top, side }
 }
 
 /** Paints every person in `people` that has a colour, on a frame already drawn into ctx. */
 export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: SilhouettePerson[]): Promise<void> {
+  // Whole bodies from the pose model first; the crop method below only for
+  // people it did not find (far away, mostly hidden).
+  const posed = await paintPoses(ctx, people)
   const seg = await getSegmenter()
   if (!seg) return
   const W = ctx.canvas.width
   const H = ctx.canvas.height
   for (const person of people) {
-    if (!person.color) continue
+    if (!person.color || posed.has(person)) continue
     const sq = bodySquare(person.head, W, H)
     // The crop may run past the frame; the part outside stays black (background).
     cropCtx.fillStyle = '#000'

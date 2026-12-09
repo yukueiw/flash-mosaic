@@ -42,6 +42,12 @@ const MODELS = [
     url: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite',
   },
   {
+    // MediaPipe pose landmarker (Apache-2.0), full model: whole-body masks,
+    // one per person. Video colour silhouettes (test).
+    file: 'pose_landmarker_full.task',
+    url: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
+  },
+  {
     // Google's selfie multiclass segmenter (Apache-2.0): person pixels, fast
     // enough to run every frame. Video colour silhouettes (test).
     file: 'selfie_multiclass_256x256.tflite',
