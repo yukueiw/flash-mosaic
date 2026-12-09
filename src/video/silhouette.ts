@@ -102,8 +102,8 @@ export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: Si
     for (let y = 0; y < SIZE; y++) {
       for (let x = 0; x < SIZE; x++) {
         const i = y * SIZE + x
-        const person = 1 - bg[i]
-        if (person < 0.25) continue
+        const sure = 1 - bg[i]
+        if (sure < 0.25) continue
         // Closest head, sideways mostly (a body hangs below its head), in
         // head widths so near and far people compare fairly.
         let best = seeds[0]
@@ -120,7 +120,7 @@ export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: Si
         // Only this person's pixels, and not too far out to the side.
         if (best?.p !== person || Math.abs(x - me.x) > me.w * 3) continue
         // Soft edge: fully opaque from 65% sure, fading out to 25%.
-        img.data[i * 4 + 3] = Math.round(255 * Math.min(1, (person - 0.25) / 0.4))
+        img.data[i * 4 + 3] = Math.round(255 * Math.min(1, (sure - 0.25) / 0.4))
       }
     }
     result.close()
