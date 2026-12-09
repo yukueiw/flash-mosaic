@@ -131,6 +131,11 @@ export function PhotoTool() {
   const sourceRef = useRef<HTMLCanvasElement | null>(null)
   const maskCanvasRef = useRef<HTMLCanvasElement>(null)
   const pressRef = useRef<{ timer: number; x: number; y: number; px: number; py: number } | null>(null)
+  // Two-finger pinch to zoom and pan the photo, for people too small to tap or circle.
+  const [zoom, setZoom] = useState({ s: 1, tx: 0, ty: 0 })
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>())
+  const pinchRef = useRef<{ d0: number; m0: { x: number; y: number }; s0: number; tx0: number; ty0: number } | null>(null)
   // People found when the photo opened; targets are rebuilt from these when faces are marked by hand.
   const peopleRef = useRef<FaceBox[]>([])
 
@@ -267,6 +272,7 @@ export function PhotoTool() {
       setKept(new Set())
       setOutlines(new Map())
       setSilMode('ask')
+      setZoom({ s: 1, tx: 0, ty: 0 })
       historyRef.current = []
       setCanUndo(false)
       setHasImage(true)
@@ -486,6 +492,52 @@ export function PhotoTool() {
 
   // Short tap on the photo: switch the person there between hidden and kept.
   // Long press: show the original, as before.
+  // Pinch tracking runs in the capture phase, before the photo's own tap and
+  // circle handling, so a second finger turns whatever started into a pinch.
+  const viewportPoint = (e: React.PointerEvent) => {
+    const r = viewportRef.current!.getBoundingClientRect()
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+  const pinchState = () => {
+    const [a, b] = [...pointersRef.current.values()]
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
+  }
+  const pinchDown = (e: React.PointerEvent) => {
+    pointersRef.current.set(e.pointerId, viewportPoint(e))
+    if (pointersRef.current.size === 2) {
+      // Cancel the tap, hold or loop the first finger started.
+      if (pressRef.current) clearTimeout(pressRef.current.timer)
+      pressRef.current = null
+      lassoRef.current = null
+      setLassoPath(null)
+      setComparing(false)
+      const { d, m } = pinchState()
+      pinchRef.current = { d0: Math.max(1, d), m0: m, s0: zoom.s, tx0: zoom.tx, ty0: zoom.ty }
+    }
+  }
+  const pinchMove = (e: React.PointerEvent) => {
+    if (!pointersRef.current.has(e.pointerId)) return
+    pointersRef.current.set(e.pointerId, viewportPoint(e))
+    const p = pinchRef.current
+    const vp = viewportRef.current
+    if (!p || !vp || pointersRef.current.size !== 2) return
+    const { d, m } = pinchState()
+    const s = Math.min(8, Math.max(1, (p.s0 * d) / p.d0))
+    // Keep the photo point that was under the fingers under them.
+    const ux = (p.m0.x - p.tx0) / p.s0
+    const uy = (p.m0.y - p.ty0) / p.s0
+    const W = vp.clientWidth
+    const H = vp.clientHeight
+    const tx = Math.min(0, Math.max(W - W * s, m.x - ux * s))
+    const ty = Math.min(0, Math.max(H - H * s, m.y - uy * s))
+    setZoom({ s, tx, ty })
+  }
+  const pinchUp = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId)
+    // Stay in pinch until every finger is up, so lifting one is not a tap.
+    if (pointersRef.current.size === 0) window.setTimeout(() => (pinchRef.current = null), 0)
+  }
+
   const pointAt = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect()
     return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }
@@ -493,10 +545,10 @@ export function PhotoTool() {
 
   const lassoMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const path = lassoRef.current
-    if (!path) return
+    if (!path || pinchRef.current) return
     const p = pointAt(e)
     const last = path[path.length - 1]
-    if (Math.hypot(p.x - last.x, p.y - last.y) < 0.004) return
+    if (Math.hypot(p.x - last.x, p.y - last.y) < 0.004 / zoom.s) return
     path.push(p)
     setLassoPath([...path])
   }
@@ -516,7 +568,7 @@ export function PhotoTool() {
   }
 
   const pressStart = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (editing) return
+    if (editing || pinchRef.current || pointersRef.current.size > 1) return
     if (lassoMode && maskStyle === 'silhouette' && !outlining && !adding) {
       e.currentTarget.setPointerCapture(e.pointerId)
       lassoRef.current = [pointAt(e)]
@@ -536,6 +588,7 @@ export function PhotoTool() {
   // Only a real tap switches a person: lifting the finger where it went down.
   // Scrolling the page past the photo cancels the press and must not count.
   const pressEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pinchRef.current) return
     if (lassoRef.current) {
       if (e.type !== 'pointerleave') lassoEnd()
       return
@@ -593,7 +646,18 @@ export function PhotoTool() {
             <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && openFile(e.target.files[0])} />
           </label>
         )}
-        <div className={hasImage ? 'canvas-wrap' : 'canvas-wrap hidden'}>
+        <div
+          ref={viewportRef}
+          className={hasImage ? 'zoom-viewport' : 'zoom-viewport hidden'}
+          onPointerDownCapture={pinchDown}
+          onPointerMoveCapture={pinchMove}
+          onPointerUpCapture={pinchUp}
+          onPointerCancelCapture={pinchUp}
+        >
+        <div
+          className="canvas-wrap"
+          style={zoom.s > 1 ? { transform: `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.s})`, transformOrigin: '0 0' } : undefined}
+        >
           <canvas
             ref={canvasRef}
             className="photo"
@@ -612,6 +676,12 @@ export function PhotoTool() {
           )}
           {editing && <FaceEditor faces={faces} aspect={aspect} onChange={changeFaces} />}
         </div>
+        </div>
+        {hasImage && zoom.s > 1 && (
+          <button className="stage-action zoom-reset" onClick={() => setZoom({ s: 1, tx: 0, ty: 0 })}>
+            {Math.round(zoom.s * 10) / 10}× · 還原
+          </button>
+        )}
         {!hasImage && (
           <label
             className="drop"
@@ -775,9 +845,9 @@ export function PhotoTool() {
                     : outlining
                       ? `正在描輪廓：第 ${Math.min(targets.length, outlines.size + 1)} / ${targets.length} 人 · 每人約 2–3 秒，第一次要先下載模型`
                       : maskStyle === 'silhouette' && lassoMode
-                        ? '圈選：用手指圈住一個人或物件，圈裡的東西會描成色塊；圈住已有色塊的地方會重描，點一下色塊就刪掉'
+                        ? '圈選：用手指圈住一個人或物件，圈裡的東西會描成色塊；圈住已有色塊的地方會重描，點一下色塊就刪掉 · 兩指可以放大照片'
                         : maskStyle === 'silhouette'
-                        ? `${outlines.size} 個色塊：${[...outlines.keys()].filter((id) => !kept.has(id)).length} 個隱身、${[...outlines.keys()].filter((id) => kept.has(id)).length} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
+                        ? `${outlines.size} 個色塊：${[...outlines.keys()].filter((id) => !kept.has(id)).length} 個隱身、${[...outlines.keys()].filter((id) => kept.has(id)).length} 個保留 · 點人切換：隱身 → 保留 → 移除；漏掉的人點一下就加入；兩指可以放大${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
                         : `${targets.length} 個人：${targets.length - kept.size} 個隱身、${kept.size} 個保留 · 點照片上的人切換`}
             </p>
           )}

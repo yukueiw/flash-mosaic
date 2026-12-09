@@ -641,3 +641,19 @@
   gap: 8px;
   margin-top: 8px;
 }
+
+.zoom-viewport {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  line-height: 0;
+  touch-action: none;
+}
+.zoom-reset {
+  border: 0;
+  font-family: inherit;
+  left: 12px;
+  right: auto;
+  bottom: 12px;
+  top: auto;
+}
