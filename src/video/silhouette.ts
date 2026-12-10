@@ -386,10 +386,12 @@ export class SilhouettePainter {
         const ov = overlap(s, moved)
         const gap = colorGap(rgb, id.rgb)
         const near = Math.abs(s.hx - (id.hx + id.vx * dt)) < 0.35
-        // Seen last frame: overlapping is enough unless clothes clearly differ.
-        // Unseen for a while (behind someone): clothes must match and be nearby.
+        // Seen last frame: a big overlap is the same person even if the colour
+        // under the shape shifted (half in frame, or two people merged while
+        // crossing). Unseen for a while (behind someone): clothes must match
+        // and be nearby.
         const fresh = dt < 0.1
-        const ok = fresh ? (ov > 0.3 && gap < 0.3) || (ov > 0.6 && gap < 0.45) : near && gap < 0.18
+        const ok = fresh ? ov > 0.5 || (ov > 0.25 && gap < 0.3) : near && gap < 0.18
         if (ok) pairs.push({ s, id, cost: gap * 2 + (1 - ov) })
       }
     }
@@ -421,7 +423,10 @@ export class SilhouettePainter {
       const area = s.w * s.h
       const full =
         old && time - old.full.time < 0.6 && old.full.shape.w * old.full.shape.h > area ? old.full : { shape: s, time, hx: s.hx }
-      const id: Identity = { color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s, rgb: old ? mix(old.rgb) : rgb, full }
+      // Learn their colours only from shapes that look like them: not from a
+      // sliver at the edge or two people merged while crossing.
+      const learn = !old || colorGap(rgb, old.rgb) < 0.3
+      const id: Identity = { color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s, rgb: old ? (learn ? mix(old.rgb) : old.rgb) : rgb, full }
       next.push(id)
       // Walking out with less of them found than lately: carry the fuller
       // shape along too, so what the models lost stays covered.
