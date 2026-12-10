@@ -27,7 +27,6 @@ const MODELS = [
     file: 'mobilesam_encoder.onnx',
     urls: [
       'https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx',
-      'https://huggingface.co/spaces/Akbartus/projects/resolve/main/mobilesam.encoder.onnx',
     ],
   },
   {

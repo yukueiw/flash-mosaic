@@ -33,7 +33,6 @@ Landmarker source model is listed as Apache-2.0 by redistributors (Qualcomm AI H
 Zoo). Google's own pages do not print a separate license for the `.task` bundles, so we
 treat them as covered by MediaPipe's Apache-2.0 release.
 
-Still to confirm: that the build downloaded the MobileSAM encoder from `Acly/MobileSAM`
-(the build log names the host it used; the fallback mirror does not state a license).
+The MobileSAM encoder is downloaded only from `Acly/MobileSAM` (confirmed in the build log).
 
 The full license texts ship with each package in `node_modules/` and on each project's site.
