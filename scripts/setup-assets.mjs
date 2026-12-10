@@ -85,7 +85,7 @@ for (const { file, url, urls } of MODELS) {
         throw new Error(`not a model file (${bytes.length} bytes, starts "${head.slice(0, 20)}")`)
       }
       writeFileSync(path, bytes)
-      console.log(`[assets] ${file} downloaded from ${new URL(source).host} (${(bytes.length / 1e6).toFixed(1)} MB)`)
+      console.log(`[assets] ${file} downloaded from ${source} (${(bytes.length / 1e6).toFixed(1)} MB)`)
       break
     } catch (err) {
       // Not fatal: the app works without the missing model, with weaker detection.

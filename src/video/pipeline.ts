@@ -178,6 +178,10 @@ export async function exportVideo(
     input,
     output,
     tracks: 'primary',
+    // Only the recording date goes into the new file. By default the input's
+    // tags are copied, and a phone's video carries where it was filmed
+    // (e.g. com.apple.quicktime.location.ISO6709) among them.
+    tags: (input) => (input.date ? { date: input.date } : {}),
     video: {
       codec: 'avc',
       quality: new Quality({ bitrate }),
