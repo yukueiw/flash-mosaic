@@ -29,6 +29,14 @@ export function VideoTool() {
   const [kept, setKept] = useState<Set<number>>(new Set())
   const abortRef = useRef<AbortController | null>(null)
   const [showDone, toast] = useDoneToast()
+  // Exporting is not saving: people took the finished export for a download.
+  // Point them at the save button, and say once it has been saved.
+  const [saved, setSaved] = useState(false)
+  const saveRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (stage.name !== 'done') return
+    saveRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [stage.name])
 
   // Long videos need the export to stream to private storage; check once.
   const [disk, setDisk] = useState(false)
@@ -92,6 +100,7 @@ export function VideoTool() {
       )
       const out = new File([blob], `${baseName(source.file)}_mosaic.mp4`, { type: 'video/mp4' })
       setUrl(URL.createObjectURL(out))
+      setSaved(false)
       setStage({ name: 'done', file: out })
     } catch (e) {
       fail(e, abort.signal.aborted, { name: 'review' })
@@ -263,11 +272,20 @@ export function VideoTool() {
       {stage.name === 'done' && (
         <>
           <p className="status">
-            {blurred} 張臉已打上馬賽克（{COVERAGE_LABEL[coverage]}）
+            {coverage === 'silhouette' ? `${blurred} 個人已換成彩色剪影` : `${blurred} 張臉已打上馬賽克（${COVERAGE_LABEL[coverage]}）`}
           </p>
+          {!saved && <p className="hint small">輸出好了，但還沒存進手機：請按下面的「儲存影片」。</p>}
           <p className="muted small">自動偵測可能有漏網之魚，儲存前請把影片看過一遍。</p>
-          <button className="save" onClick={async () => showDone(await deliverFiles([stage.file]))}>
-            儲存影片
+          <button
+            ref={saveRef}
+            className="save"
+            onClick={async () => {
+              const ok = await deliverFiles([stage.file])
+              if (ok) setSaved(true)
+              showDone(ok)
+            }}
+          >
+            {saved ? '再存一次' : '儲存影片'}
           </button>
           <button className="save secondary" onClick={() => setStage({ name: 'review' })}>
             回去調整
