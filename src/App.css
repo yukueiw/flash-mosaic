@@ -61,6 +61,11 @@
   border-bottom: 1px solid var(--line);
 }
 
+/* Elements with display rules still respect the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
+
 .tabs {
   display: flex;
   gap: 24px;
