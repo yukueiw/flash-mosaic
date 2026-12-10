@@ -4,7 +4,7 @@
 Flash-style light filters, and privacy masks for people in the background: a pixel mosaic,
 or pastel colour silhouettes. Everything runs in the browser. There is no server and no upload.
 
-**發文前修圖、遮路人，照片和影片都不離開你的手機。**
+**發文前修圖、遮路人，照片和影片都不離開你的裝置。**
 閃光燈風格的濾鏡，加上幫背景路人「隱身」：馬賽克，或粉彩色剪影。全部在瀏覽器裡處理，沒有伺服器，不上傳。
 
 👉 https://lightmask-app.vercel.app
