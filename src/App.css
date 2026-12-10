@@ -645,6 +645,11 @@
   line-height: 0;
   touch-action: none;
 }
+/* .hidden is declared earlier with the same weight, so it needs restating here;
+   without it the empty photo stage kept a blank canvas above the picker. */
+.zoom-viewport.hidden {
+  display: none;
+}
 .zoom-reset {
   border: 0;
   font-family: inherit;
