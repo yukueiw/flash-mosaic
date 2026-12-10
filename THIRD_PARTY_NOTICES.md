@@ -27,8 +27,12 @@ the app runs. Models are downloaded at build time by `scripts/setup-assets.mjs`.
 | MobileSAM image encoder | Outlines in photo silhouettes | [MobileSAM](https://github.com/ChaoningZhang/MobileSAM) weights (Apache-2.0); ONNX export from Hugging Face [`Acly/MobileSAM`](https://huggingface.co/Acly/MobileSAM) (MIT) | Apache-2.0 / MIT |
 | SAM mask decoder (8-bit) | Outlines in photo silhouettes | [Segment Anything](https://github.com/facebookresearch/segment-anything) (Apache-2.0); ONNX export from [`akbartus/MobileSAM-in-the-Browser`](https://github.com/akbartus/MobileSAM-in-the-Browser) (MIT) | Apache-2.0 / MIT |
 
-Before a public launch, confirm each Google model's license on its model card, and that
-the build downloaded the MobileSAM encoder from `Acly/MobileSAM` (the build log names the
-host it used; the fallback mirror does not state a license).
+License check (2026-12-10): the Selfie Segmentation and BlazeFace short-range model cards
+state Apache-2.0; the `litert-community/efficientdet` repo is tagged Apache-2.0; the Pose
+Landmarker source model is listed as Apache-2.0 by redistributors (Qualcomm AI Hub, OpenCV
+Zoo). Google's own pages do not print a separate license for the `.task` bundles, so we
+treat them as covered by MediaPipe's Apache-2.0 release.
+
+The MobileSAM encoder is downloaded only from `Acly/MobileSAM` (confirmed in the build log).
 
 The full license texts ship with each package in `node_modules/` and on each project's site.
