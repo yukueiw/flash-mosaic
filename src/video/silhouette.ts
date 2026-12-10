@@ -65,27 +65,105 @@ function getPose(): Promise<PoseLandmarker | null> {
   return posePromise
 }
 
+/** Loads the model ahead of time; false if it cannot load. */
+export async function silhouettesReady(): Promise<boolean> {
+  const [seg, pose] = await Promise.all([getSegmenter(), getPose()])
+  return seg !== null || pose !== null
+}
+
+export interface SilhouettePerson {
+  /** Head or face box this frame (0..1 coords). */
+  head: FaceBox
+  /** Colour to paint, or null for someone kept (their pixels stay clear). */
+  color: string | null
+}
+
+const crop = document.createElement('canvas')
+crop.width = crop.height = SIZE
+const cropCtx = crop.getContext('2d', { willReadFrequently: true })!
 const small = document.createElement('canvas')
-const poseMask = document.createElement('canvas')
+const tint = document.createElement('canvas')
+
+/** A square around where the body probably is, below the head (0..1 coords of a W×H frame). */
+function bodySquare(head: FaceBox, W: number, H: number): { x: number; y: number; side: number } {
+  // A standing person is about 7–8 head heights; take room for that.
+  const hw = head.width * W
+  const hh = head.height * H
+  const side = Math.min(Math.max(W, H), Math.max(hh * 8, hw * 5))
+  const cx = (head.x + head.width / 2) * W
+  const top = head.y * H - hh * 1.0
+  return { x: cx - side / 2, y: top, side }
+}
+
+/** One person's shape this frame: a white mask and where it goes, in frame pixels. */
+interface Shape {
+  mask: HTMLCanvasElement
+  x: number
+  y: number
+  w: number
+  h: number
+  /** Head centre, 0..1 frame coords: who this is, frame to frame. */
+  hx: number
+  hy: number
+}
+
+/** A white-on-clear canvas cut to where `alpha` (0..255 per pixel, w×h) is set; null if empty. */
+function cutMask(alpha: Uint8ClampedArray, w: number, h: number): { canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number } | null {
+  let x1 = w
+  let y1 = h
+  let x2 = -1
+  let y2 = -1
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!alpha[y * w + x]) continue
+      if (x < x1) x1 = x
+      if (x > x2) x2 = x
+      if (y < y1) y1 = y
+      if (y > y2) y2 = y
+    }
+  }
+  if (x2 < 0) return null
+  const cw = x2 - x1 + 1
+  const ch = y2 - y1 + 1
+  const c = document.createElement('canvas')
+  c.width = cw
+  c.height = ch
+  const cctx = c.getContext('2d')!
+  const img = cctx.createImageData(cw, ch)
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const a = alpha[(y + y1) * w + x + x1]
+      if (!a) continue
+      const i = (y * cw + x) * 4
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255
+      img.data[i + 3] = a
+    }
+  }
+  cctx.putImageData(img, 0, 0)
+  return { canvas: c, x: x1, y: y1, w: cw, h: ch }
+}
+
+// Soft edge: fully opaque from 65% sure, fading out to 25%.
+const edgeAlpha = (sure: number) => (sure < 0.25 ? 0 : Math.round(255 * Math.min(1, (sure - 0.25) / 0.4)))
 
 /**
- * Paints people found by the pose model; returns the people (from `people`)
- * it took care of, so the caller can fall back for the rest. Someone the pose
- * model finds who matches no one listed is painted too: new people walking in
- * before the tracker has them should not show uncovered.
+ * Shapes of people the pose model finds. Each is matched to a listed person
+ * by head; matched kept people are skipped, and the listed people it covered
+ * are added to `covered`. People it finds that match no one are included
+ * too: someone walking in before the tracker has them must not show.
  */
-async function paintPoses(ctx: CanvasRenderingContext2D, people: SilhouettePerson[]): Promise<Set<SilhouettePerson>> {
-  const done = new Set<SilhouettePerson>()
+async function poseShapes(frame: HTMLCanvasElement, people: SilhouettePerson[], covered: Set<SilhouettePerson>): Promise<Shape[]> {
   const pose = await getPose()
-  if (!pose) return done
-  const W = ctx.canvas.width
-  const H = ctx.canvas.height
+  if (!pose) return []
+  const W = frame.width
+  const H = frame.height
   const k = Math.min(1, POSE_EDGE / Math.max(W, H))
   small.width = Math.round(W * k)
   small.height = Math.round(H * k)
-  small.getContext('2d')!.drawImage(ctx.canvas, 0, 0, small.width, small.height)
+  small.getContext('2d')!.drawImage(frame, 0, 0, small.width, small.height)
   const result = pose.detect(small)
   const masks = result.segmentationMasks ?? []
+  const shapes: Shape[] = []
   result.landmarks.forEach((marks, i) => {
     const mask = masks[i]
     if (!mask) return
@@ -105,141 +183,198 @@ async function paintPoses(ctx: CanvasRenderingContext2D, people: SilhouettePerso
         match = p
       }
     }
-    if (match) done.add(match)
-    const color = match ? match.color : PASTELS[(i + 3) % PASTELS.length]
-    if (!color) return // kept: leave them clear
+    if (match) covered.add(match)
+    if (match && !match.color) return // kept: leave them clear
     const conf = mask.getAsFloat32Array()
-    const mw = mask.width
-    const mh = mask.height
-    poseMask.width = mw
-    poseMask.height = mh
-    const pctx = poseMask.getContext('2d')!
-    const img = pctx.createImageData(mw, mh)
-    for (let j = 0; j < conf.length; j++) {
-      const v = conf[j]
-      if (v < 0.25) continue
-      img.data[j * 4] = img.data[j * 4 + 1] = img.data[j * 4 + 2] = 255
-      img.data[j * 4 + 3] = Math.round(255 * Math.min(1, (v - 0.25) / 0.4))
-    }
-    pctx.putImageData(img, 0, 0)
-    pctx.globalCompositeOperation = 'source-in'
-    pctx.fillStyle = color
-    pctx.fillRect(0, 0, mw, mh)
-    pctx.globalCompositeOperation = 'source-over'
-    ctx.imageSmoothingEnabled = true
-    ctx.drawImage(poseMask, 0, 0, W, H)
+    const alpha = new Uint8ClampedArray(conf.length)
+    for (let j = 0; j < conf.length; j++) alpha[j] = edgeAlpha(conf[j])
+    const cut = cutMask(alpha, mask.width, mask.height)
+    if (!cut) return
+    const sx = W / mask.width
+    const sy = H / mask.height
+    shapes.push({ mask: cut.canvas, x: cut.x * sx, y: cut.y * sy, w: cut.w * sx, h: cut.h * sy, hx, hy })
   })
   for (const m of masks) m.close()
-  return done
+  return shapes
 }
 
-/** Loads the model ahead of time; false if it cannot load. */
-export async function silhouettesReady(): Promise<boolean> {
-  const [seg, pose] = await Promise.all([getSegmenter(), getPose()])
-  return seg !== null || pose !== null
-}
-
-export interface SilhouettePerson {
-  /** Head or face box this frame (0..1 coords). */
-  head: FaceBox
-  /** Colour to paint, or null for someone kept (their pixels stay clear). */
-  color: string | null
-}
-
-const crop = document.createElement('canvas')
-crop.width = crop.height = SIZE
-const cropCtx = crop.getContext('2d', { willReadFrequently: true })!
-const maskCanvas = document.createElement('canvas')
-maskCanvas.width = maskCanvas.height = SIZE
-const maskCtx = maskCanvas.getContext('2d')!
-const tint = document.createElement('canvas')
-
-/** A square around where the body probably is, below the head (0..1 coords of a W×H frame). */
-function bodySquare(head: FaceBox, W: number, H: number): { x: number; y: number; side: number } {
-  // A standing person is about 7–8 head heights; take room for that.
-  const hw = head.width * W
-  const hh = head.height * H
-  const side = Math.min(Math.max(W, H), Math.max(hh * 8, hw * 5))
-  const cx = (head.x + head.width / 2) * W
-  const top = head.y * H - hh * 1.0
-  return { x: cx - side / 2, y: top, side }
-}
-
-/** Paints every person in `people` that has a colour, on a frame already drawn into ctx. */
-export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: SilhouettePerson[]): Promise<void> {
-  // Whole bodies from the pose model first; the crop method below only for
-  // people it did not find (far away, mostly hidden).
-  const posed = await paintPoses(ctx, people)
+/** Shape of one listed person from a crop below their head (for people the pose model missed). */
+async function cropShape(frame: HTMLCanvasElement, person: SilhouettePerson, people: SilhouettePerson[]): Promise<Shape | null> {
   const seg = await getSegmenter()
-  if (!seg) return
-  const W = ctx.canvas.width
-  const H = ctx.canvas.height
-  for (const person of people) {
-    if (!person.color || posed.has(person)) continue
-    const sq = bodySquare(person.head, W, H)
-    // The crop may run past the frame; the part outside stays black (background).
-    cropCtx.fillStyle = '#000'
-    cropCtx.fillRect(0, 0, SIZE, SIZE)
-    cropCtx.drawImage(ctx.canvas, sq.x, sq.y, sq.side, sq.side, 0, 0, SIZE, SIZE)
-    const result = seg.segment(crop)
-    // Channel 0 is background; a person is everything else.
-    const background = result.confidenceMasks?.[0]
-    if (!background) {
-      result.close()
-      continue
-    }
-    const bg = background.getAsFloat32Array()
-
-    // Seeds: everyone whose head centre falls in this crop, in crop pixels.
-    const toCrop = (b: FaceBox) => ({
-      x: (((b.x + b.width / 2) * W - sq.x) / sq.side) * SIZE,
-      y: (((b.y + b.height / 2) * H - sq.y) / sq.side) * SIZE,
-      w: Math.max(1, ((b.width * W) / sq.side) * SIZE),
-    })
-    const me = toCrop(person.head)
-    const seeds = people.map((p) => ({ p, c: toCrop(p.head) })).filter(({ c }) => c.x >= 0 && c.x < SIZE && c.y >= -SIZE * 0.1 && c.y < SIZE)
-
-    const img = maskCtx.createImageData(SIZE, SIZE)
-    for (let y = 0; y < SIZE; y++) {
-      for (let x = 0; x < SIZE; x++) {
-        const i = y * SIZE + x
-        const sure = 1 - bg[i]
-        if (sure < 0.25) continue
-        // Closest head, sideways mostly (a body hangs below its head), in
-        // head widths so near and far people compare fairly.
-        let best = seeds[0]
-        let bestD = Infinity
-        for (const s of seeds) {
-          const dx = (x - s.c.x) / s.c.w
-          const dy = Math.max(0, s.c.y - y) / s.c.w // above a head counts; below does not
-          const d = dx * dx + dy * dy * 4
-          if (d < bestD) {
-            bestD = d
-            best = s
-          }
+  if (!seg) return null
+  const W = frame.width
+  const H = frame.height
+  const sq = bodySquare(person.head, W, H)
+  // The crop may run past the frame; the part outside stays black (background).
+  cropCtx.fillStyle = '#000'
+  cropCtx.fillRect(0, 0, SIZE, SIZE)
+  cropCtx.drawImage(frame, sq.x, sq.y, sq.side, sq.side, 0, 0, SIZE, SIZE)
+  const result = seg.segment(crop)
+  // Channel 0 is background; a person is everything else.
+  const background = result.confidenceMasks?.[0]
+  if (!background) {
+    result.close()
+    return null
+  }
+  const bg = background.getAsFloat32Array()
+  // Seeds: everyone whose head centre falls in this crop, in crop pixels.
+  const toCrop = (b: FaceBox) => ({
+    x: (((b.x + b.width / 2) * W - sq.x) / sq.side) * SIZE,
+    y: (((b.y + b.height / 2) * H - sq.y) / sq.side) * SIZE,
+    w: Math.max(1, ((b.width * W) / sq.side) * SIZE),
+  })
+  const me = toCrop(person.head)
+  const seeds = people.map((p) => ({ p, c: toCrop(p.head) })).filter(({ c }) => c.x >= 0 && c.x < SIZE && c.y >= -SIZE * 0.1 && c.y < SIZE)
+  const alpha = new Uint8ClampedArray(SIZE * SIZE)
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      const i = y * SIZE + x
+      const a = edgeAlpha(1 - bg[i])
+      if (!a) continue
+      // Closest head, sideways mostly (a body hangs below its head), in head
+      // widths so near and far people compare fairly.
+      let best = seeds[0]
+      let bestD = Infinity
+      for (const s of seeds) {
+        const dx = (x - s.c.x) / s.c.w
+        const dy = Math.max(0, s.c.y - y) / s.c.w // above a head counts; below does not
+        const d = dx * dx + dy * dy * 4
+        if (d < bestD) {
+          bestD = d
+          best = s
         }
-        // Only this person's pixels, and not too far out to the side.
-        if (best?.p !== person || Math.abs(x - me.x) > me.w * 3) continue
-        // Soft edge: fully opaque from 65% sure, fading out to 25%.
-        img.data[i * 4 + 3] = Math.round(255 * Math.min(1, (sure - 0.25) / 0.4))
+      }
+      // Only this person's pixels, within a generous reach (they may be
+      // walking away from where their head was last seen).
+      if (best?.p !== person || Math.abs(x - me.x) > me.w * 6) continue
+      alpha[i] = a
+    }
+  }
+  result.close()
+  const cut = cutMask(alpha, SIZE, SIZE)
+  if (!cut) return null
+  const k = sq.side / SIZE
+  return {
+    mask: cut.canvas,
+    x: sq.x + cut.x * k,
+    y: sq.y + cut.y * k,
+    w: cut.w * k,
+    h: cut.h * k,
+    hx: person.head.x + person.head.width / 2,
+    hy: person.head.y + person.head.height / 2,
+  }
+}
+
+function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, color: string, dx = 0, dy = 0) {
+  const w = Math.max(1, Math.round(shape.w))
+  const h = Math.max(1, Math.round(shape.h))
+  if (tint.width < w || tint.height < h) {
+    tint.width = Math.max(tint.width, w)
+    tint.height = Math.max(tint.height, h)
+  }
+  const t = tint.getContext('2d')!
+  t.globalCompositeOperation = 'source-over'
+  t.clearRect(0, 0, w, h)
+  t.imageSmoothingEnabled = true
+  t.drawImage(shape.mask, 0, 0, w, h)
+  t.globalCompositeOperation = 'source-in'
+  t.fillStyle = color
+  t.fillRect(0, 0, w, h)
+  ctx.drawImage(tint, 0, 0, w, h, shape.x + dx, shape.y + dy, w, h)
+}
+
+// Someone last seen this close to a side, moving out, keeps being covered
+// for this long after the models lose them (half out of frame).
+const EXIT_HOLD = 0.4
+const EDGE_ZONE = 0.18
+// Same person frame to frame: head within this much of where they were heading (0..1 of width).
+const SAME_REACH = 0.12
+
+interface Identity {
+  color: string
+  hx: number
+  hy: number
+  vx: number
+  vy: number
+  time: number
+  shape: Shape
+}
+
+/**
+ * Paints silhouettes frame after frame. Keeps each person's colour while they
+ * move (matched by where their head was heading, not by tracker ids, which can
+ * change after two people cross), and keeps covering someone walking out at
+ * the edge for a moment after the models lose them.
+ */
+export class SilhouettePainter {
+  private ids: Identity[] = []
+
+  async paint(ctx: CanvasRenderingContext2D, people: SilhouettePerson[], time: number): Promise<void> {
+    const frame = ctx.canvas
+    const covered = new Set<SilhouettePerson>()
+    // Whole bodies from the pose model first; the crop method only for listed
+    // people it did not find (far away, mostly hidden).
+    const shapes = await poseShapes(frame, people, covered)
+    for (const p of people) {
+      if (!p.color || covered.has(p)) continue
+      const s = await cropShape(frame, p, people)
+      if (s) shapes.push(s)
+    }
+
+    // Give each shape the identity whose head was heading closest to it.
+    const aspect = frame.height / frame.width
+    const free = new Set(this.ids)
+    const next: Identity[] = []
+    const pairs: { s: Shape; id: Identity; d: number }[] = []
+    for (const s of shapes) {
+      for (const id of this.ids) {
+        const dt = time - id.time
+        const px = id.hx + id.vx * dt
+        const py = id.hy + id.vy * dt
+        const d = Math.hypot(s.hx - px, (s.hy - py) * aspect)
+        if (d < SAME_REACH) pairs.push({ s, id, d })
       }
     }
-    result.close()
-    maskCtx.putImageData(img, 0, 0)
+    pairs.sort((a, b) => a.d - b.d)
+    const placed = new Map<Shape, Identity>()
+    for (const { s, id } of pairs) {
+      if (placed.has(s) || !free.has(id)) continue
+      placed.set(s, id)
+      free.delete(id)
+    }
+    const used = new Set(this.ids.filter((id) => time - id.time < 1).map((id) => id.color))
+    for (const s of shapes) {
+      const old = placed.get(s)
+      let color = old?.color
+      if (!color) {
+        color = PASTELS.find((c) => !used.has(c)) ?? PASTELS[next.length % PASTELS.length]
+        used.add(color)
+      }
+      const dt = old ? Math.max(1e-3, time - old.time) : 0
+      // Velocity, smoothed, for the next frame's match and for exits.
+      const vx = old ? old.vx * 0.5 + ((s.hx - old.hx) / dt) * 0.5 : 0
+      const vy = old ? old.vy * 0.5 + ((s.hy - old.hy) / dt) * 0.5 : 0
+      next.push({ color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s })
+      drawShape(ctx, s, color)
+    }
 
-    // Colour it and put it back over the frame, scaled up smoothly.
-    const side = Math.max(1, Math.round(sq.side))
-    if (tint.width !== side) tint.width = tint.height = side
-    const t = tint.getContext('2d')!
-    t.globalCompositeOperation = 'source-over'
-    t.clearRect(0, 0, side, side)
-    t.imageSmoothingEnabled = true
-    t.drawImage(maskCanvas, 0, 0, side, side)
-    t.globalCompositeOperation = 'source-in'
-    t.fillStyle = person.color
-    t.fillRect(0, 0, side, side)
-    ctx.drawImage(tint, sq.x, sq.y)
+    // Lost this frame near a side and moving out: keep covering them where
+    // they are heading, for a moment.
+    for (const id of free) {
+      const dt = time - id.time
+      if (dt <= 0 || dt > EXIT_HOLD) continue
+      const leaving = (id.hx < EDGE_ZONE && id.vx < 0) || (id.hx > 1 - EDGE_ZONE && id.vx > 0)
+      if (!leaving) continue
+      drawShape(ctx, id.shape, id.color, id.vx * dt * frame.width, id.vy * dt * frame.height)
+      next.push(id) // keep its last real sighting; it ages out after EXIT_HOLD
+    }
+    this.ids = next
   }
+}
+
+/** Paints one frame on its own (the paused preview): no memory between frames. */
+export async function paintSilhouettes(ctx: CanvasRenderingContext2D, people: SilhouettePerson[]): Promise<void> {
+  await new SilhouettePainter().paint(ctx, people, 0)
 }
 
 /** Everyone on screen at `time` as silhouette people: hidden ones get their colour. */

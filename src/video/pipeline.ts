@@ -15,7 +15,7 @@ import type { FaceBox } from '../engine/renderer'
 import { detectFaces, VIDEO_GRIDS } from '../face/detector'
 import { findHeadsWithoutFaces } from '../face/people'
 import { eyeBand, pixelate, type VideoStyle } from './mosaic'
-import { paintSilhouettes, peopleAt } from './silhouette'
+import { peopleAt, SilhouettePainter } from './silhouette'
 import { DiskFullError, DiskOutput } from './diskOutput'
 import { canEncode, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
 import { regionAt, relink, Tracker, type Track } from './tracker'
@@ -172,6 +172,8 @@ export async function exportVideo(
   canvas.height = size.height
   const ctx = canvas.getContext('2d')!
 
+  // Remembers people frame to frame (colours, exits); frames arrive in order.
+  const painter = new SilhouettePainter()
   const conversion = await Conversion.init({
     input,
     output,
@@ -186,7 +188,7 @@ export async function exportVideo(
       process: async (sample) => {
         sample.draw(ctx, 0, 0, canvas.width, canvas.height)
         if (coverage === 'silhouette') {
-          await paintSilhouettes(ctx, peopleAt(tracks, keptTracks, sample.timestamp))
+          await painter.paint(ctx, peopleAt(tracks, keptTracks, sample.timestamp), sample.timestamp)
           return canvas
         }
         const regions = tracks.map((t) => regionAt(t, sample.timestamp)).filter((r) => r !== null)
