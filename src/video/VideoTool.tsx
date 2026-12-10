@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { baseName, deliverFiles } from '../lib/image'
 import { useDoneToast } from '../lib/useDoneToast'
 import { SILHOUETTE_MAX_SECONDS, type VideoStyle } from './mosaic'
+import { ensureModels, MODEL_SETS, progressText, type Progress } from '../lib/models'
 import { canWriteToDisk } from './diskOutput'
 import { analyze, exportVideo, readInfo, VideoError, type VideoInfo } from './pipeline'
 import { estimateMB, maxSecondsAny, maxSecondsFor, outputBitrate, outputSize, QUALITY, type OutputQuality } from './quality'
@@ -32,6 +33,25 @@ export function VideoTool() {
   // Exporting is not saving: people took the finished export for a download.
   // Point them at the save button, and say once it has been saved.
   const [saved, setSaved] = useState(false)
+  // Silhouette models (~25 MB the first time), fetched with progress when chosen.
+  const [silProgress, setSilProgress] = useState<Progress | null>(null)
+  const [silReady, setSilReady] = useState(false)
+  const [silError, setSilError] = useState(false)
+  useEffect(() => {
+    if (coverage !== 'silhouette' || silReady) return
+    let live = true
+    ensureModels(MODEL_SETS.videoSilhouette, (p) => {
+      if (!live) return
+      setSilProgress(p)
+      setSilError(false)
+    })
+      .then(() => live && setSilReady(true))
+      .catch(() => live && setSilError(true))
+    return () => {
+      live = false
+    }
+  }, [coverage, silReady])
+  const silWaiting = coverage === 'silhouette' && !silReady
   const saveRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (stage.name !== 'done') return
@@ -213,8 +233,13 @@ export function VideoTool() {
         )}
         {qualityPicker}
         {error && <p className="error">{error}</p>}
-        <button className="save" onClick={render} disabled={blurred === 0}>
-          {blurred === 0 ? '沒有要打碼的臉' : coverage === 'silhouette' ? `輸出影片（${blurred} 個人換成剪影）` : `輸出影片（${blurred} 張臉打碼）`}
+        {silWaiting && (
+          <p className="muted small">
+            {silError ? '剪影模型下載失敗，請確認網路後重新選一次「彩色剪影」' : `下載剪影模型 ${silProgress ? progressText(silProgress) : '準備中'} · 只有第一次需要`}
+          </p>
+        )}
+        <button className="save" onClick={render} disabled={blurred === 0 || silWaiting}>
+          {blurred === 0 ? '沒有要打碼的臉' : silWaiting ? '等模型下載完成…' : coverage === 'silhouette' ? `輸出影片（${blurred} 個人換成剪影）` : `輸出影片（${blurred} 張臉打碼）`}
         </button>
         {newVideoLink}
       </>

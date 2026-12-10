@@ -3,6 +3,7 @@ import { FlashRenderer, type FaceBox } from '../engine/renderer'
 import { detectFaces, overlapRatio, type DetectedFace } from '../face/detector'
 import { detectPeople } from '../face/people'
 import { findPersonAt, outlineLog, outlinePerson, type Outline } from '../face/segment'
+import { ensureModels, MODEL_SETS, progressText, type Progress } from '../lib/models'
 import { FaceEditor } from '../face/FaceEditor'
 import { newFaceId, type Face } from '../face/faces'
 import { FILTERS, resolveParams } from '../filters'
@@ -165,6 +166,25 @@ export function PhotoTool() {
   // outline everyone found ('auto'), or only whom they circle or tap ('manual').
   const [silMode, setSilMode] = useState<'ask' | 'auto' | 'manual'>('ask')
   const [photoSize, setPhotoSize] = useState({ w: 1, h: 1 })
+  // The silhouette models (~50 MB the first time), downloaded with progress
+  // once the user picks a silhouette mode; outlining waits for them.
+  const [samProgress, setSamProgress] = useState<Progress | null>(null)
+  const [samReady, setSamReady] = useState(false)
+  const [samError, setSamError] = useState(false)
+  useEffect(() => {
+    if (maskStyle !== 'silhouette' || silMode === 'ask' || samReady) return
+    let live = true
+    ensureModels(MODEL_SETS.photoSilhouette, (p) => {
+      if (!live) return
+      setSamProgress(p)
+      setSamError(false)
+    })
+      .then(() => live && setSamReady(true))
+      .catch(() => live && setSamError(true))
+    return () => {
+      live = false
+    }
+  }, [maskStyle, silMode, samReady])
   // The how-to line shows until dismissed once (remembered on this device if storage works).
   const [showHowTo, setShowHowTo] = useState(() => {
     try {
@@ -240,7 +260,7 @@ export function PhotoTool() {
   }, [outlines])
   useEffect(() => {
     const source = sourceRef.current
-    if (maskStyle !== 'silhouette' || silMode === 'ask' || !source || targets.length === 0) return
+    if (maskStyle !== 'silhouette' || silMode === 'ask' || !samReady || !source || targets.length === 0) return
     let cancelled = false
     const todo = targets.filter((t) => silMode === 'auto' || t.taps || t.lasso)
     const regions = sharedRegions(todo, source.width, source.height)
@@ -263,7 +283,7 @@ export function PhotoTool() {
     return () => {
       cancelled = true
     }
-  }, [maskStyle, targets, silMode])
+  }, [maskStyle, targets, silMode, samReady])
 
   const openFile = useCallback(async (file: File) => {
     setError('')
@@ -882,6 +902,10 @@ export function PhotoTool() {
                       ? '正在找你點的人…'
                       : `照片裡沒有自動找到人 · 點照片上的人就能加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
                     : '照片裡沒有找到人'
+                  : maskStyle === 'silhouette' && silMode !== 'ask' && !samReady
+                    ? samError
+                      ? '模型下載失敗，請確認網路後重新選一次「彩色剪影」'
+                      : `下載剪影模型 ${samProgress ? progressText(samProgress) : '準備中'} · 只有第一次需要`
                   : adding
                     ? '正在找你點的人…'
                     : outlining
