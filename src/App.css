@@ -422,10 +422,6 @@
 
 /* ---------- Video ---------- */
 
-.video-stage {
-  min-height: 40dvh;
-}
-
 .result-video {
   display: block;
   width: 100%;
@@ -718,4 +714,12 @@
 }
 .privacy li {
   margin-bottom: 6px;
+}
+
+/* The privacy link sits with the footer's small print, not as a call to action. */
+.colophon-link {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-underline-offset: 3px;
 }
