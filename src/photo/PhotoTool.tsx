@@ -766,8 +766,10 @@ export function PhotoTool() {
               if (f) openFile(f)
             }}
           >
-            <span className="big">選一張照片</span>
-            <span className="muted">暗的、逆光的照片效果最明顯</span>
+            <span className="drop-main">
+              <span className="big">選一張照片</span>
+              <span className="muted">暗的、逆光的照片效果最明顯</span>
+            </span>
             <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && openFile(e.target.files[0])} />
           </label>
         )}

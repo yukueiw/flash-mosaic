@@ -422,10 +422,6 @@
 
 /* ---------- Video ---------- */
 
-.video-stage {
-  min-height: 40dvh;
-}
-
 .result-video {
   display: block;
   width: 100%;
@@ -649,6 +645,11 @@
   line-height: 0;
   touch-action: none;
 }
+/* .hidden is declared earlier with the same weight, so it needs restating here;
+   without it the empty photo stage kept a blank canvas above the picker. */
+.zoom-viewport.hidden {
+  display: none;
+}
 .zoom-reset {
   border: 0;
   font-family: inherit;
@@ -702,4 +703,45 @@
 .offline-card progress {
   width: 100%;
   max-width: 280px;
+}
+
+.privacy {
+  padding: 8px 0 24px;
+}
+.privacy h2 {
+  font-size: 17px;
+  margin: 24px 0 8px;
+}
+.privacy ul {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+.privacy li {
+  margin-bottom: 6px;
+}
+
+/* The privacy link sits with the footer's small print, not as a call to action. */
+.colophon-link {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+/* The button and first line sit at the same place on both tabs; extra lines
+   hang below without moving them. */
+.drop-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.drop-extra {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
 }
