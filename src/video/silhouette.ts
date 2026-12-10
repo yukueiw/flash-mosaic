@@ -385,7 +385,9 @@ export class SilhouettePainter {
         // and be nearby.
         const fresh = dt < 0.1
         const ok = fresh ? ov > 0.5 || (ov > 0.25 && gap < 0.3) : near && gap < 0.18
-        if (ok) pairs.push({ s, id, cost: gap * 2 + (1 - ov) })
+        // Someone seen last frame wins over a memory: otherwise a remembered
+        // colour and the current one take turns on the same person (flicker).
+        if (ok) pairs.push({ s, id, cost: gap * 2 + (1 - ov) + (fresh ? 0 : 1) })
       }
     }
     pairs.sort((a, b) => a.cost - b.cost)
@@ -427,8 +429,12 @@ export class SilhouettePainter {
       // along by guesswork drifted off the person (a colour block with no one
       // under it), which looks worse than a moment uncovered at the edge.
       // Hidden behind someone for a moment: remember them (not drawn), so
-      // they get their own colour back when they come out.
-      if (dt <= REMEMBER) next.push(id)
+      // they get their own colour back when they come out. A memory that sits
+      // on someone on screen with the same clothes is that same person under
+      // a newer colour: forget it, or the two colours keep swapping.
+      const moved = { x: id.shape.x + id.vx * dt * W, y: id.shape.y + id.vy * dt * H, w: id.shape.w, h: id.shape.h }
+      const duplicate = next.some((n) => n.time === time && overlap(n.shape, moved) > 0.5 && colorGap(n.rgb, id.rgb) < 0.18)
+      if (dt <= REMEMBER && !duplicate) next.push(id)
     }
     this.ids = next
   }
