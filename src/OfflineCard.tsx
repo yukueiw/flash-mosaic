@@ -50,7 +50,7 @@ export function OfflineCard() {
       ) : (
         <>
           <span className="muted small">
-            {state === 'failed' ? '下載中斷了，請確認網路再試一次。' : '先把所有模型（約 100 MB）存到手機，之後沒網路也能用，也不用等下載。建議連 Wi-Fi。'}
+            {state === 'failed' ? '下載中斷，請確認網路後再試一次。' : '下載約 100 MB 模型，之後離線也能用 · 建議連 Wi-Fi'}
           </span>
           <button className="chip" onClick={download}>
             {state === 'failed' ? '再試一次' : '下載全部模型'}

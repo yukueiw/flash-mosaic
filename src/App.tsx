@@ -19,13 +19,13 @@ export default function App() {
       </header>
       <nav className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'photo'} className={tab === 'photo' ? 'on' : ''} onClick={() => setTab('photo')}>
-          照片閃光燈
+          照片
         </button>
         <button role="tab" aria-selected={tab === 'video'} className={tab === 'video' ? 'on' : ''} onClick={() => {
             setTab('video')
             setVideoOpened(true)
           }}>
-          影片馬賽克
+          影片
         </button>
       </nav>
 
