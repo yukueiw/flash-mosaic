@@ -283,13 +283,8 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, color: string, d
   ctx.drawImage(tint, 0, 0, w, h, shape.x + dx, shape.y + dy, w, h)
 }
 
-// Someone last seen this close to a side, moving out, keeps being covered
-// for this long after the models lose them (half out of frame).
-const EXIT_HOLD = 0.4
-const EDGE_ZONE = 0.18
 // How long someone not seen (behind another person) keeps their colour.
 const REMEMBER = 1.0
-const isLeaving = (id: { hx: number; vx: number }) => (id.hx < EDGE_ZONE && id.vx < 0) || (id.hx > 1 - EDGE_ZONE && id.vx > 0)
 
 interface Identity {
   color: string
@@ -301,8 +296,6 @@ interface Identity {
   shape: Shape
   /** Average colour of their clothes and skin, to tell people apart after crossing. */
   rgb: [number, number, number]
-  /** Their fullest shape lately, carried out of frame when they walk off the edge. */
-  full: { shape: Shape; time: number; hx: number }
 }
 
 const swatch = document.createElement('canvas')
@@ -346,8 +339,8 @@ function overlap(a: { x: number; y: number; w: number; h: number }, b: { x: numb
  * move: a shape goes to the person whose body it overlaps where they were
  * heading and whose clothes are the same colour (not tracker ids, which can
  * change after two people cross). Someone hidden behind another is remembered
- * for a second; someone walking off the edge keeps being covered by their
- * fullest recent shape until they are gone.
+ * for a second, so they get their colour back. Only what the models find is
+ * painted: no shape is ever drawn where no one was found.
  */
 export class SilhouettePainter {
   private ids: Identity[] = []
@@ -419,31 +412,20 @@ export class SilhouettePainter {
       const vx = old ? old.vx * 0.6 + ((s.hx - old.hx) / dt) * 0.4 : 0
       const vy = old ? old.vy * 0.6 + ((s.hy - old.hy) / dt) * 0.4 : 0
       const mix = (a: [number, number, number]): [number, number, number] => [a[0] * 0.8 + rgb[0] * 0.2, a[1] * 0.8 + rgb[1] * 0.2, a[2] * 0.8 + rgb[2] * 0.2]
-      // Keep the fullest shape of the last 0.6 s.
-      const area = s.w * s.h
-      const full =
-        old && time - old.full.time < 0.6 && old.full.shape.w * old.full.shape.h > area ? old.full : { shape: s, time, hx: s.hx }
       // Learn their colours only from shapes that look like them: not from a
       // sliver at the edge or two people merged while crossing.
       const learn = !old || colorGap(rgb, old.rgb) < 0.3
-      const id: Identity = { color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s, rgb: old ? (learn ? mix(old.rgb) : old.rgb) : rgb, full }
+      const id: Identity = { color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s, rgb: old ? (learn ? mix(old.rgb) : old.rgb) : rgb }
       next.push(id)
-      // Walking out with less of them found than lately: carry the fuller
-      // shape along too, so what the models lost stays covered.
-      if (old && isLeaving(id) && area < full.shape.w * full.shape.h * 0.8) {
-        drawShape(ctx, full.shape, color, vx * (time - full.time) * W, vy * (time - full.time) * H)
-      }
       drawShape(ctx, s, color)
     }
 
     for (const id of free) {
       const dt = time - id.time
       if (dt <= 0) continue
-      // Lost near a side while moving out: keep covering them, carried along.
-      if (dt <= EXIT_HOLD && isLeaving(id)) {
-        const ft = time - id.full.time
-        drawShape(ctx, id.full.shape, id.color, id.vx * ft * W, id.vy * ft * H)
-      }
+      // Nothing is drawn for people not found this frame: a shape carried
+      // along by guesswork drifted off the person (a colour block with no one
+      // under it), which looks worse than a moment uncovered at the edge.
       // Hidden behind someone for a moment: remember them (not drawn), so
       // they get their own colour back when they come out.
       if (dt <= REMEMBER) next.push(id)
