@@ -728,3 +728,20 @@
   color: var(--muted);
   text-underline-offset: 3px;
 }
+
+/* The button and first line sit at the same place on both tabs; extra lines
+   hang below without moving them. */
+.drop-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.drop-extra {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}

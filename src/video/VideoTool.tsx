@@ -273,10 +273,12 @@ export function VideoTool() {
           </div>
         ) : (
           <label className="drop">
-            <span className="big">選一支影片</span>
-            <span className="muted">偵測影片裡的人，選好要讓誰隱身，再輸出</span>
-            <span className="muted small">
-              標準畫質最長 {formatTime(maxSecondsFor('standard', disk))}，高畫質（4K）最長 {formatTime(maxSecondsFor('high', disk))}
+            <span className="drop-main">
+              <span className="big">選一支影片</span>
+              <span className="muted">偵測影片裡的人，選好要讓誰隱身，再輸出</span>
+              <span className="muted small drop-extra">
+                標準畫質最長 {formatTime(maxSecondsFor('standard', disk))}，高畫質（4K）最長 {formatTime(maxSecondsFor('high', disk))}
+              </span>
             </span>
             <input
               type="file"
