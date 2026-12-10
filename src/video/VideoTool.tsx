@@ -301,7 +301,7 @@ export function VideoTool() {
           <p className="status">
             {coverage === 'silhouette' ? `${blurred} 個人已換成彩色剪影` : `${blurred} 個人已打上馬賽克（${COVERAGE_LABEL[coverage]}）`}
           </p>
-          {!saved && <p className="hint small">輸出完成，請按「儲存影片」存到手機</p>}
+          {!saved && <p className="hint small">輸出完成，請按「儲存影片」存檔</p>}
           <p className="muted small">自動偵測可能有遺漏，儲存前請先看過一遍</p>
           <button
             ref={saveRef}

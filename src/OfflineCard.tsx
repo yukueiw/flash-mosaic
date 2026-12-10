@@ -41,7 +41,7 @@ export function OfflineCard() {
     <div className="offline-card">
       <span className="eyebrow">OFFLINE · 離線使用</span>
       {state === 'ready' ? (
-        <span className="muted small">所有模型都已存在這支手機上，沒有網路也能用。</span>
+        <span className="muted small">所有模型都已存在這個瀏覽器裡，沒有網路也能用。</span>
       ) : state === 'downloading' ? (
         <>
           <span className="muted small">下載中 {progress ? progressText(progress) : '準備中'}</span>

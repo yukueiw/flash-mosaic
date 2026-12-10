@@ -213,7 +213,7 @@ export async function exportVideo(
   } catch (err) {
     disk?.abort()
     if (err instanceof DiskFullError || (err as Error)?.cause instanceof DiskFullError) {
-      throw new VideoError('手機的儲存空間不夠存這支影片，請清出一些空間，或改用標準畫質')
+      throw new VideoError('裝置的儲存空間不夠存這支影片，請清出一些空間，或改用標準畫質')
     }
     throw err
   } finally {
