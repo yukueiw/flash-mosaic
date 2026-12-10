@@ -287,14 +287,14 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
       {editing ? (
         <div className="edit-help">
           <p className="small">
-            拖曳方框蓋住漏掉的臉。讓影片走到別的時間點再移動方框，馬賽克會在兩個位置之間跟著移動。
+            拖方框蓋住臉。換個時間點再移一次，方框會自動跟著走
           </p>
           {snap !== 'idle' && (
             <p className={snap === 'found' || snap === 'head' ? 'small ok' : 'muted small'}>
-              {snap === 'searching' && '正在方框附近找臉…'}
-              {snap === 'found' && '找到臉了，方框已對準，眼睛位置也會跟著對準'}
-              {snap === 'head' && '找到人了，方框已對準頭部（側臉或太遠，眼睛位置用估計的）'}
-              {snap === 'none' && '附近沒找到臉，會照你畫的範圍遮（眼睛位置用估計的）'}
+              {snap === 'searching' && '正在附近偵測…'}
+              {snap === 'found' && '已對準臉'}
+              {snap === 'head' && '已對準頭部'}
+              {snap === 'none' && '照你畫的範圍遮'}
             </p>
           )}
           <p className="muted small">
@@ -312,9 +312,9 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
       ) : (
         <>
           <p className="status">
-            {tracks.length} 張臉：{blurred} 個打碼、{tracks.length - blurred} 個保留
+            {tracks.length} 個人：{blurred} 個隱身、{tracks.length - blurred} 個保留
           </p>
-          <p className="muted small">點預覽畫面上的臉切換打碼／保留（虛線框 = 保留）。點下面的縮圖可以調整這個人的時間。</p>
+          <p className="muted small">點臉切換隱身／保留（虛線框＝保留）· 點縮圖調時間</p>
 
           <div className="people">
             {tracks.map((t) => {
@@ -327,7 +327,7 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
                     onClick={() => (t.source === 'manual' ? setEditingId(t.id) : select(t.id === selectedId ? null : t.id))}
                   >
                     {t.thumb ? <img src={t.thumb} alt="" /> : <span className="manual-label">{t.source === 'manual' ? '手動' : '臉'}</span>}
-                    <span className="person-state">{t.source === 'manual' ? '編輯' : isKept ? '保留' : '打碼'}</span>
+                    <span className="person-state">{t.source === 'manual' ? '編輯' : isKept ? '保留' : '隱身'}</span>
                   </button>
                   <button className="person-time" onClick={() => seek(start)}>
                     {formatTime(start)}–{formatTime(end)}
@@ -367,7 +367,7 @@ export function ReviewPanel({ file, width, height, tracks, onTracksChange, kept,
               {trimMsg && <p className="error small">{trimMsg}</p>}
               <div className="batch-actions">
                 <button className="save" onClick={() => toggleKept(selected.id)}>
-                  {kept.has(selected.id) ? '改成打碼' : '改成保留'}
+                  {kept.has(selected.id) ? '改成隱身' : '改成保留'}
                 </button>
                 {(selected.trimStart !== undefined || selected.trimEnd !== undefined) && (
                   <button className="mark" onClick={() => resetTrim(selected)}>
