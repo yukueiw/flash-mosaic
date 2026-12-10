@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
+import { OfflineCard } from './OfflineCard'
 import { PhotoTool } from './photo/PhotoTool'
 import './App.css'
 
@@ -43,6 +44,7 @@ export default function App() {
       <footer className="colophon">
         <span className="eyebrow">PROCESSED ON YOUR PHONE · NOTHING IS UPLOADED</span>
         <span className="muted small">照片和影片只在你的裝置上處理，不會上傳到任何地方。</span>
+        <OfflineCard />
       </footer>
     </main>
   )

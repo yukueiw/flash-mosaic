@@ -14,6 +14,16 @@ root.setProperty('--ink', brand.ink)
 root.setProperty('--paper', brand.paper)
 root.setProperty('--stone', brand.stone)
 
+// Offline use: the service worker keeps the site and its models on the phone.
+// Production only; in development it would serve stale code.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Not fatal: the site works online without it.
+    })
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
