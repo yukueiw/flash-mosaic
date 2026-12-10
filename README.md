@@ -85,3 +85,7 @@ Add `?debug=1` to the address to see what the models found: boxes, outlines and 
 ## Scope
 
 Original project scope: [修圖與影片隱私工具：專案範圍文件](https://claude.ai/artifact/DAu7Q9muCFHShqsWAszV6t)
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party libraries and models keep their own licenses.
