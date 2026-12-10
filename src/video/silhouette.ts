@@ -290,8 +290,6 @@ const EDGE_ZONE = 0.18
 // How long someone not seen (behind another person) keeps their colour.
 const REMEMBER = 1.0
 const isLeaving = (id: { hx: number; vx: number }) => (id.hx < EDGE_ZONE && id.vx < 0) || (id.hx > 1 - EDGE_ZONE && id.vx > 0)
-// Same person frame to frame: head within this much of where they were heading (0..1 of width).
-const SAME_REACH = 0.12
 
 interface Identity {
   color: string
@@ -301,26 +299,70 @@ interface Identity {
   vy: number
   time: number
   shape: Shape
+  /** Average colour of their clothes and skin, to tell people apart after crossing. */
+  rgb: [number, number, number]
+  /** Their fullest shape lately, carried out of frame when they walk off the edge. */
+  full: { shape: Shape; time: number; hx: number }
+}
+
+const swatch = document.createElement('canvas')
+swatch.width = swatch.height = 24
+
+/** Average colour of the frame under a shape (read before anything is painted). */
+function shapeColor(frame: HTMLCanvasElement, s: Shape): [number, number, number] {
+  const c = swatch.getContext('2d', { willReadFrequently: true })!
+  c.globalCompositeOperation = 'source-over'
+  c.clearRect(0, 0, 24, 24)
+  c.drawImage(frame, s.x, s.y, s.w, s.h, 0, 0, 24, 24)
+  c.globalCompositeOperation = 'destination-in'
+  c.drawImage(s.mask, 0, 0, 24, 24)
+  const d = c.getImageData(0, 0, 24, 24).data
+  let r = 0
+  let g = 0
+  let b = 0
+  let n = 0
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 200) continue
+    r += d[i]
+    g += d[i + 1]
+    b += d[i + 2]
+    n++
+  }
+  return n ? [r / n, g / n, b / n] : [128, 128, 128]
+}
+
+const colorGap = (a: [number, number, number], b: [number, number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / 441
+
+/** Overlap of two boxes over the smaller one, 0..1. */
+function overlap(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+  if (w <= 0 || h <= 0) return 0
+  return (w * h) / Math.max(1, Math.min(a.w * a.h, b.w * b.h))
 }
 
 /**
  * Paints silhouettes frame after frame. Keeps each person's colour while they
- * move (matched by where their head was heading, not by tracker ids, which can
- * change after two people cross), and keeps covering someone walking out at
- * the edge for a moment after the models lose them.
+ * move: a shape goes to the person whose body it overlaps where they were
+ * heading and whose clothes are the same colour (not tracker ids, which can
+ * change after two people cross). Someone hidden behind another is remembered
+ * for a second; someone walking off the edge keeps being covered by their
+ * fullest recent shape until they are gone.
  */
 export class SilhouettePainter {
   private ids: Identity[] = []
 
   async paint(ctx: CanvasRenderingContext2D, people: SilhouettePerson[], time: number): Promise<void> {
     const frame = ctx.canvas
+    const W = frame.width
+    const H = frame.height
     const covered = new Set<SilhouettePerson>()
     // Whole bodies from the pose model first; the crop method only for listed
     // people it did not find (far away, mostly hidden).
     const shapes = await poseShapes(frame, people, covered)
     const inShape = (p: SilhouettePerson) => {
-      const x = (p.head.x + p.head.width / 2) * frame.width
-      const y = (p.head.y + p.head.height / 2) * frame.height
+      const x = (p.head.x + p.head.width / 2) * W
+      const y = (p.head.y + p.head.height / 2) * H
       return shapes.some((s) => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h)
     }
     for (const p of people) {
@@ -331,29 +373,37 @@ export class SilhouettePainter {
       const s = await cropShape(frame, p, people)
       if (s) shapes.push(s)
     }
+    // Clothes colour of each shape, from the frame before any paint.
+    const rgbs = new Map(shapes.map((s) => [s, shapeColor(frame, s)]))
 
-    // Give each shape the identity whose head was heading closest to it.
-    const aspect = frame.height / frame.width
-    const free = new Set(this.ids)
-    const next: Identity[] = []
-    const pairs: { s: Shape; id: Identity; d: number }[] = []
+    // Score every shape against every remembered person; best pairs first.
+    const pairs: { s: Shape; id: Identity; cost: number }[] = []
     for (const s of shapes) {
+      const rgb = rgbs.get(s)!
       for (const id of this.ids) {
         const dt = time - id.time
-        const px = id.hx + id.vx * dt
-        const py = id.hy + id.vy * dt
-        const d = Math.hypot(s.hx - px, (s.hy - py) * aspect)
-        if (d < SAME_REACH) pairs.push({ s, id, d })
+        const moved = { x: id.shape.x + id.vx * dt * W, y: id.shape.y + id.vy * dt * H, w: id.shape.w, h: id.shape.h }
+        const ov = overlap(s, moved)
+        const gap = colorGap(rgb, id.rgb)
+        const near = Math.abs(s.hx - (id.hx + id.vx * dt)) < 0.35
+        // Seen last frame: overlapping is enough unless clothes clearly differ.
+        // Unseen for a while (behind someone): clothes must match and be nearby.
+        const fresh = dt < 0.1
+        const ok = fresh ? (ov > 0.3 && gap < 0.3) || (ov > 0.6 && gap < 0.45) : near && gap < 0.18
+        if (ok) pairs.push({ s, id, cost: gap * 2 + (1 - ov) })
       }
     }
-    pairs.sort((a, b) => a.d - b.d)
+    pairs.sort((a, b) => a.cost - b.cost)
     const placed = new Map<Shape, Identity>()
+    const free = new Set(this.ids)
     for (const { s, id } of pairs) {
       if (placed.has(s) || !free.has(id)) continue
       placed.set(s, id)
       free.delete(id)
     }
-    const used = new Set(this.ids.filter((id) => time - id.time < 1).map((id) => id.color))
+
+    const used = new Set(this.ids.filter((id) => time - id.time < REMEMBER).map((id) => id.color))
+    const next: Identity[] = []
     for (const s of shapes) {
       const old = placed.get(s)
       let color = old?.color
@@ -361,26 +411,33 @@ export class SilhouettePainter {
         color = PASTELS.find((c) => !used.has(c)) ?? PASTELS[next.length % PASTELS.length]
         used.add(color)
       }
+      const rgb = rgbs.get(s)!
       const dt = old ? Math.max(1e-3, time - old.time) : 0
-      // Velocity, smoothed, for the next frame's match and for exits.
-      const vx = old ? old.vx * 0.5 + ((s.hx - old.hx) / dt) * 0.5 : 0
-      const vy = old ? old.vy * 0.5 + ((s.hy - old.hy) / dt) * 0.5 : 0
-      next.push({ color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s })
-      drawShape(ctx, s, color)
-      // Walking out with only a sliver still found: keep the fuller last
-      // shape going too, so the part the models lost stays covered.
-      if (old && isLeaving(old) && s.w * s.h < old.shape.w * old.shape.h * 0.5) {
-        drawShape(ctx, old.shape, color, old.vx * dt * frame.width, old.vy * dt * frame.height)
+      // Velocity, smoothed, for matching and for exits.
+      const vx = old ? old.vx * 0.6 + ((s.hx - old.hx) / dt) * 0.4 : 0
+      const vy = old ? old.vy * 0.6 + ((s.hy - old.hy) / dt) * 0.4 : 0
+      const mix = (a: [number, number, number]): [number, number, number] => [a[0] * 0.8 + rgb[0] * 0.2, a[1] * 0.8 + rgb[1] * 0.2, a[2] * 0.8 + rgb[2] * 0.2]
+      // Keep the fullest shape of the last 0.6 s.
+      const area = s.w * s.h
+      const full =
+        old && time - old.full.time < 0.6 && old.full.shape.w * old.full.shape.h > area ? old.full : { shape: s, time, hx: s.hx }
+      const id: Identity = { color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s, rgb: old ? mix(old.rgb) : rgb, full }
+      next.push(id)
+      // Walking out with less of them found than lately: carry the fuller
+      // shape along too, so what the models lost stays covered.
+      if (old && isLeaving(id) && area < full.shape.w * full.shape.h * 0.8) {
+        drawShape(ctx, full.shape, color, vx * (time - full.time) * W, vy * (time - full.time) * H)
       }
+      drawShape(ctx, s, color)
     }
 
-    // Lost this frame near a side and moving out: keep covering them where
-    // they are heading, for a moment.
     for (const id of free) {
       const dt = time - id.time
       if (dt <= 0) continue
+      // Lost near a side while moving out: keep covering them, carried along.
       if (dt <= EXIT_HOLD && isLeaving(id)) {
-        drawShape(ctx, id.shape, id.color, id.vx * dt * frame.width, id.vy * dt * frame.height)
+        const ft = time - id.full.time
+        drawShape(ctx, id.full.shape, id.color, id.vx * ft * W, id.vy * ft * H)
       }
       // Hidden behind someone for a moment: remember them (not drawn), so
       // they get their own colour back when they come out.
