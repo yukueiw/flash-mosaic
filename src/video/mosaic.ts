@@ -2,6 +2,10 @@ import type { FaceBox } from '../engine/renderer'
 import type { DetectedFace } from '../face/detector'
 
 export type Coverage = 'eyes' | 'face'
+/** What the export does to people: a mosaic (eyes or face), or colour silhouettes. */
+export type VideoStyle = Coverage | 'silhouette'
+/** Silhouettes are a test for short clips: every frame is segmented. */
+export const SILHOUETTE_MAX_SECONDS = 10
 
 /** A face box from the face model, or a head estimated from a person's body. */
 export type RegionKind = 'face' | 'head'
