@@ -3,7 +3,7 @@ import { FlashRenderer, type FaceBox } from '../engine/renderer'
 import { detectFaces, overlapRatio, type DetectedFace } from '../face/detector'
 import { detectPeople } from '../face/people'
 import { findPersonAt, outlineLog, outlinePerson, type Outline } from '../face/segment'
-import { ensureModels, MODEL_SETS, progressText, type Progress } from '../lib/models'
+import { ensureModels, missing, MODEL_SETS, progressText, type Progress } from '../lib/models'
 import { FaceEditor } from '../face/FaceEditor'
 import { newFaceId, type Face } from '../face/faces'
 import { FILTERS, resolveParams } from '../filters'
@@ -171,6 +171,17 @@ export function PhotoTool() {
   const [samProgress, setSamProgress] = useState<Progress | null>(null)
   const [samReady, setSamReady] = useState(false)
   const [samError, setSamError] = useState(false)
+  // Whether the silhouette models still need downloading (shows the Wi-Fi note).
+  const [samFirstTime, setSamFirstTime] = useState(false)
+  useEffect(() => {
+    let live = true
+    missing(MODEL_SETS.photoSilhouette)
+      .then((m) => live && setSamFirstTime(m.length > 0))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [samReady])
   useEffect(() => {
     if (maskStyle !== 'silhouette' || silMode === 'ask' || samReady) return
     let live = true
@@ -770,13 +781,12 @@ export function PhotoTool() {
           <div className="status-row">
             <p className="status">
               {editing ? (
-                <span>點照片加臉 · 拖曳移動 · 拉右下角方塊調大小</span>
+                <span>點一下加臉，拖曳調整</span>
               ) : (
                 <>
-                  {detection === 'detecting' && '正在找臉…'}
-                  {detection === 'off' && faces.length === 0 && '人臉偵測無法使用，改成整張照片補光'}
-                  {detection !== 'detecting' && detection !== 'off' && faces.length === 0 && (maskStyle === 'none' ? '沒找到臉，改成整張照片補光' : '沒找到臉')}
-                  {detection !== 'detecting' && faces.length > 0 && `${faces.length} 張臉`}
+                  {detection === 'detecting' && '正在偵測…'}
+                  {detection !== 'detecting' && faces.length === 0 && (maskStyle === 'none' ? '未偵測到人臉 · 整張補光' : '未偵測到人臉')}
+                  {detection !== 'detecting' && faces.length > 0 && `偵測到 ${faces.length} 個人`}
                   <span className="muted"> · 按住照片看原圖</span>
                 </>
               )}
@@ -789,9 +799,6 @@ export function PhotoTool() {
               {editing ? '完成' : '標記臉部'}
             </button>
           </div>
-          {!editing && detection === 'done' && faces.length === 0 && maskStyle === 'none' && (
-            <p className="hint small">戴帽子、臉被擋住或離太遠時常常找不到，可以按「標記臉部」自己點。</p>
-          )}
 
           <div className="section-head">
             <span className="eyebrow">LIGHT · 濾鏡</span>
@@ -841,12 +848,10 @@ export function PhotoTool() {
               <SilhouettePreview />
               <div>
                 <p className="small">
-                  路人換成粉彩色塊，主角保留。第一次使用要下載約 50 MB 的模型，建議連 Wi-Fi；之後每個人描 2–3 秒
-                  {targets.length > 0
-                    ? `；自動找到 ${targets.length} 個人，全部描完大約 ${estimateSeconds(targets, photoSize.w, photoSize.h)} 秒`
-                    : ''}
-                  。
+                  路人換成粉彩色塊，主角保留
+                  {targets.length > 0 ? ` · 約 ${estimateSeconds(targets, photoSize.w, photoSize.h)} 秒` : ''}
                 </p>
+                {samFirstTime && <p className="muted small">第一次需下載約 50 MB，建議連 Wi-Fi</p>}
                 <div className="sil-actions">
                   {targets.length > 0 && (
                     <button className="chip on" onClick={() => setSilMode('auto')}>
@@ -886,7 +891,7 @@ export function PhotoTool() {
           )}
           {maskStyle === 'silhouette' && silMode !== 'ask' && showHowTo && (
             <p className="hint small">
-              點色塊：隱身 → 保留（變淡）→ 移除。點沒上色的人就加入；用手指圈一圈，圈裡的人或物件就描成色塊。兩指可以放大。
+              點色塊切換隱身、保留、移除 · 點人加入 · 圈一圈描物件 · 兩指放大
               <button className="link" onClick={dismissHowTo}>
                 知道了
               </button>
@@ -900,11 +905,11 @@ export function PhotoTool() {
                   ? maskStyle === 'silhouette'
                     ? adding
                       ? '正在找你點的人…'
-                      : `照片裡沒有自動找到人 · 點照片上的人就能加入${addMiss ? ' · 剛剛點的地方沒找到人' : ''}`
-                    : '照片裡沒有找到人'
+                      : `未偵測到人 · 點照片上的人就能加入${addMiss ? ' · 剛剛點的地方沒有偵測到人' : ''}`
+                    : '未偵測到人'
                   : maskStyle === 'silhouette' && silMode !== 'ask' && !samReady
                     ? samError
-                      ? '模型下載失敗，請確認網路後重新選一次「彩色剪影」'
+                      ? '模型下載失敗，請確認網路後重選「彩色剪影」'
                       : `下載剪影模型 ${samProgress ? progressText(samProgress) : '準備中'} · 只有第一次需要`
                   : adding
                     ? '正在找你點的人…'
@@ -931,7 +936,7 @@ export function PhotoTool() {
           </button>
 
           {!batch && maskStyle !== 'none' && (
-            <p className="muted small batch-note">批次處理只會套濾鏡，不會遮人。要隱身的照片請一張一張做。</p>
+            <p className="muted small batch-note">批次只套濾鏡，不會隱身</p>
           )}
           {!batch && (
             <label className="batch-pick">
@@ -967,7 +972,6 @@ export function PhotoTool() {
                   {batch.result.failed.length > 0 && (
                     <p className="error small">打不開：{batch.result.failed.join('、')}</p>
                   )}
-                  <p className="muted small">批次處理只用自動找到的臉，手動標記只套用在上面這張</p>
                   <div className="batch-actions">
                     <button className="save" disabled={!batch.result.files.length} onClick={async () => showDone(await deliverFiles(batch.result!.files))}>
                       儲存 {batch.result.files.length} 張照片

@@ -205,7 +205,7 @@ export function VideoTool() {
         {tooLongFor('high') && `。高畫質目前最長 ${formatTime(maxSecondsFor('high', disk))}`}
       </p>
       {source?.info.hdr && (
-        <p className="muted small">這支影片是 HDR。輸出會轉成一般色彩（SDR），亮部和顏色可能看起來比原片平一點。</p>
+        <p className="muted small">HDR 影片輸出後，顏色會比原片平淡一些</p>
       )}
     </div>
   )
@@ -226,20 +226,20 @@ export function VideoTool() {
         {coveragePicker}
         {coverage === 'eyes' && <p className="muted small">只遮眼睛比較自然，但認識的人仍可能認出來。</p>}
         {coverage === 'silhouette' && (
-          <p className="muted small">測試版：每一格都要描輪廓，只開放 {SILHOUETTE_MAX_SECONDS} 秒以內的影片，輸出會比較久。暫停影片可以預覽效果。</p>
+          <p className="muted small">彩色剪影（測試）：限 {SILHOUETTE_MAX_SECONDS} 秒內的影片，暫停可預覽</p>
         )}
         {coverage !== 'silhouette' && source && source.info.duration > SILHOUETTE_MAX_SECONDS + 0.5 && (
-          <p className="muted small">彩色剪影目前是測試版，只開放 {SILHOUETTE_MAX_SECONDS} 秒以內的影片。</p>
+          <p className="muted small">彩色剪影（測試）限 {SILHOUETTE_MAX_SECONDS} 秒內的影片</p>
         )}
         {qualityPicker}
         {error && <p className="error">{error}</p>}
         {silWaiting && (
           <p className="muted small">
-            {silError ? '剪影模型下載失敗，請確認網路後重新選一次「彩色剪影」' : `下載剪影模型 ${silProgress ? progressText(silProgress) : '準備中'} · 只有第一次需要`}
+            {silError ? '模型下載失敗，請確認網路後重選「彩色剪影」' : `下載剪影模型 ${silProgress ? progressText(silProgress) : '準備中'} · 只有第一次需要`}
           </p>
         )}
         <button className="save" onClick={render} disabled={blurred === 0 || silWaiting}>
-          {blurred === 0 ? '沒有要打碼的臉' : silWaiting ? '等模型下載完成…' : coverage === 'silhouette' ? `輸出影片（${blurred} 個人換成剪影）` : `輸出影片（${blurred} 張臉打碼）`}
+          {blurred === 0 ? '沒有要隱身的人' : silWaiting ? '等模型下載完成…' : coverage === 'silhouette' ? `輸出影片（${blurred} 個人換成剪影）` : `輸出影片（${blurred} 個人隱身）`}
         </button>
         {newVideoLink}
       </>
@@ -256,15 +256,15 @@ export function VideoTool() {
         ) : busy ? (
           <div className="progress-box">
             <p className="big-text">
-              {stage.name === 'analyzing' ? '找臉中' : '輸出影片中'} {Math.round(stage.progress * 100)}%
+              {stage.name === 'analyzing' ? '偵測中' : '輸出影片中'} {Math.round(stage.progress * 100)}%
             </p>
             <progress max={1} value={stage.progress} />
             <p className="muted small">
               {stage.name === 'analyzing'
-                ? '逐格找出影片裡的臉和人（側臉、背影、遠處的人也會找），找完可以選擇要打碼誰'
+                ? '正在偵測影片裡的人，完成後可以選要讓誰隱身'
                 : coverage === 'silhouette'
                   ? `把 ${blurred} 個人換成彩色剪影（${QUALITY[quality].label}）· 每一格都要描輪廓，會比較久`
-                  : `替 ${blurred} 張臉打上馬賽克（${COVERAGE_LABEL[coverage]}・${QUALITY[quality].label}）`}
+                  : `替 ${blurred} 個人打上馬賽克（${COVERAGE_LABEL[coverage]}・${QUALITY[quality].label}）`}
             </p>
             <p className="muted small">處理期間請不要切換 App 或鎖定螢幕</p>
             <button className="mark" onClick={cancel}>
@@ -274,7 +274,7 @@ export function VideoTool() {
         ) : (
           <label className="drop">
             <span className="big">選一支影片</span>
-            <span className="muted">找出影片裡的臉，選好要打碼誰，再輸出</span>
+            <span className="muted">偵測影片裡的人，選好要讓誰隱身，再輸出</span>
             <span className="muted small">
               標準畫質最長 {formatTime(maxSecondsFor('standard', disk))}，高畫質（4K）最長 {formatTime(maxSecondsFor('high', disk))}
             </span>
@@ -297,10 +297,10 @@ export function VideoTool() {
       {stage.name === 'done' && (
         <>
           <p className="status">
-            {coverage === 'silhouette' ? `${blurred} 個人已換成彩色剪影` : `${blurred} 張臉已打上馬賽克（${COVERAGE_LABEL[coverage]}）`}
+            {coverage === 'silhouette' ? `${blurred} 個人已換成彩色剪影` : `${blurred} 個人已打上馬賽克（${COVERAGE_LABEL[coverage]}）`}
           </p>
-          {!saved && <p className="hint small">輸出好了，但還沒存進手機：請按下面的「儲存影片」。</p>}
-          <p className="muted small">自動偵測可能有漏網之魚，儲存前請把影片看過一遍。</p>
+          {!saved && <p className="hint small">輸出完成，請按「儲存影片」存到手機</p>}
+          <p className="muted small">自動偵測可能有遺漏，儲存前請先看過一遍</p>
           <button
             ref={saveRef}
             className="save"
