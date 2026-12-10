@@ -287,6 +287,9 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, color: string, d
 // for this long after the models lose them (half out of frame).
 const EXIT_HOLD = 0.4
 const EDGE_ZONE = 0.18
+// How long someone not seen (behind another person) keeps their colour.
+const REMEMBER = 1.0
+const isLeaving = (id: { hx: number; vx: number }) => (id.hx < EDGE_ZONE && id.vx < 0) || (id.hx > 1 - EDGE_ZONE && id.vx > 0)
 // Same person frame to frame: head within this much of where they were heading (0..1 of width).
 const SAME_REACH = 0.12
 
@@ -315,8 +318,16 @@ export class SilhouettePainter {
     // Whole bodies from the pose model first; the crop method only for listed
     // people it did not find (far away, mostly hidden).
     const shapes = await poseShapes(frame, people, covered)
+    const inShape = (p: SilhouettePerson) => {
+      const x = (p.head.x + p.head.width / 2) * frame.width
+      const y = (p.head.y + p.head.height / 2) * frame.height
+      return shapes.some((s) => x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h)
+    }
     for (const p of people) {
-      if (!p.color || covered.has(p)) continue
+      // Someone whose head is inside a body the pose model found is behind or
+      // beside that person: the crop method would only cut stripes across
+      // them, so leave it to the pose shapes.
+      if (!p.color || covered.has(p) || inShape(p)) continue
       const s = await cropShape(frame, p, people)
       if (s) shapes.push(s)
     }
@@ -356,17 +367,24 @@ export class SilhouettePainter {
       const vy = old ? old.vy * 0.5 + ((s.hy - old.hy) / dt) * 0.5 : 0
       next.push({ color, hx: s.hx, hy: s.hy, vx, vy, time, shape: s })
       drawShape(ctx, s, color)
+      // Walking out with only a sliver still found: keep the fuller last
+      // shape going too, so the part the models lost stays covered.
+      if (old && isLeaving(old) && s.w * s.h < old.shape.w * old.shape.h * 0.5) {
+        drawShape(ctx, old.shape, color, old.vx * dt * frame.width, old.vy * dt * frame.height)
+      }
     }
 
     // Lost this frame near a side and moving out: keep covering them where
     // they are heading, for a moment.
     for (const id of free) {
       const dt = time - id.time
-      if (dt <= 0 || dt > EXIT_HOLD) continue
-      const leaving = (id.hx < EDGE_ZONE && id.vx < 0) || (id.hx > 1 - EDGE_ZONE && id.vx > 0)
-      if (!leaving) continue
-      drawShape(ctx, id.shape, id.color, id.vx * dt * frame.width, id.vy * dt * frame.height)
-      next.push(id) // keep its last real sighting; it ages out after EXIT_HOLD
+      if (dt <= 0) continue
+      if (dt <= EXIT_HOLD && isLeaving(id)) {
+        drawShape(ctx, id.shape, id.color, id.vx * dt * frame.width, id.vy * dt * frame.height)
+      }
+      // Hidden behind someone for a moment: remember them (not drawn), so
+      // they get their own colour back when they come out.
+      if (dt <= REMEMBER) next.push(id)
     }
     this.ids = next
   }
