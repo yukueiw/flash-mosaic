@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
-import { Intro, introSeen } from './Intro'
+import { Intro, introSeen, SAMPLE_PHOTO } from './Intro'
 import { OfflineCard } from './OfflineCard'
 import { PrivacyPage } from './PrivacyPage'
 import { PhotoTool } from './photo/PhotoTool'
@@ -14,6 +14,17 @@ export default function App() {
   const [videoOpened, setVideoOpened] = useState(false)
   const [privacy, setPrivacy] = useState(false)
   const [intro, setIntro] = useState(() => !introSeen())
+  const [sample, setSample] = useState<{ file: File; n: number }>()
+  const openSample = async () => {
+    setIntro(false)
+    setTab('photo')
+    try {
+      const blob = await (await fetch(SAMPLE_PHOTO)).blob()
+      setSample((s) => ({ file: new File([blob], 'sample.jpg', { type: blob.type }), n: (s?.n ?? 0) + 1 }))
+    } catch {
+      // Offline without the sample cached: they can still pick their own photo.
+    }
+  }
 
   return (
     <main className="app">
@@ -21,7 +32,7 @@ export default function App() {
         <h1 className="wordmark">LIGHTMASK</h1>
         <span className="eyebrow">ON-DEVICE · 不上傳</span>
       </header>
-      {intro && !privacy && <Intro onClose={() => setIntro(false)} />}
+      {intro && !privacy && <Intro onClose={() => setIntro(false)} onSample={openSample} />}
       <nav className="tabs" role="tablist" hidden={privacy}>
         <button role="tab" aria-selected={tab === 'photo'} className={tab === 'photo' ? 'on' : ''} onClick={() => setTab('photo')}>
           照片
@@ -44,7 +55,7 @@ export default function App() {
       )}
       {/* Both stay mounted so switching tabs keeps your work. */}
       <div hidden={privacy || tab !== 'photo'}>
-        <PhotoTool />
+        <PhotoTool sample={sample} />
       </div>
       <div hidden={privacy || tab !== 'video'}>
         {videoOpened && (

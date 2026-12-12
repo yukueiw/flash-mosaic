@@ -123,7 +123,7 @@ interface Batch {
   result?: BatchResult
 }
 
-export function PhotoTool() {
+export function PhotoTool({ sample }: { sample?: { file: File; n: number } } = {}) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rendererRef = useRef<FlashRenderer | null>(null)
   const fileNameRef = useRef('photo')
@@ -348,6 +348,10 @@ export function PhotoTool() {
       setError('這個檔案打不開，請換一張 JPG 或 PNG 照片試試')
     }
   }, [getRenderer])
+  // The intro's 「用範例照片試試」 hands a sample photo in; open it like a picked file.
+  useEffect(() => {
+    if (sample) openFile(sample.file)
+  }, [sample, openFile])
 
   const pickFilter = (id: string) => {
     const next = FILTERS.find((f) => f.id === id)!
