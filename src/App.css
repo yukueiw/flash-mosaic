@@ -750,3 +750,99 @@
   transform: translateX(-50%);
   white-space: nowrap;
 }
+
+/* ---------- First-visit intro ---------- */
+
+.intro {
+  padding: 20px 0 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.intro-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+.intro-scene {
+  display: block;
+  width: 100%;
+  max-width: 480px;
+  height: auto;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.intro-person {
+  cursor: pointer;
+}
+
+.intro-person path,
+.intro-person circle {
+  transition: fill 0.35s ease;
+}
+
+.intro-person.off {
+  animation: intro-pop 0.35s ease;
+}
+
+@keyframes intro-pop {
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+.intro-ping {
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: intro-ping 1.6s ease-out infinite;
+}
+
+@keyframes intro-ping {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro-ping,
+  .intro-person.off {
+    animation: none;
+  }
+}
+
+.intro-caption {
+  margin: 10px 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+  min-height: 2.9em;
+}
+
+.intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.intro .big {
+  border: none;
+}
+
+.intro .big.ghost {
+  background: none;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+@media (max-width: 480px) {
+  .intro-title {
+    font-size: 18px;
+  }
+}

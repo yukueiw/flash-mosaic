@@ -25,7 +25,7 @@ export function PrivacyPage({ onClose }: { onClose: () => void }) {
       <h2>裝置上會留下什麼</h2>
       <ul>
         <li>上面那些 App 和模型檔案，存在瀏覽器的網站資料裡。</li>
-        <li>一個「操作說明已讀」的小紀錄。</li>
+        <li>「功能介紹」和「操作說明」是否看過的小紀錄。</li>
         <li>不會留下任何關於你的照片、影片或裡面的人的資料。</li>
       </ul>
       <p className="muted small">想全部清掉：iPhone 到「設定 → App → Safari → 進階 → 網站資料」刪除；電腦請在瀏覽器設定裡清除這個網站的資料。</p>
